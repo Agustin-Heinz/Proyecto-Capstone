@@ -1,15 +1,29 @@
 {
   "2": {
-    "email": "ejemplo@gmail.com",
+    "email": "ejemplo@gmail.com"
+  },
+  "3": {
     "planTerapia": {
       "estado": "En curso",
-      "objetivo": "Automatización del fonema r en oraciones",
+      "objetivo": "generar frases cortas",
       "totalSesiones": 8,
-      "frecuencia": "1 vez por semana",
-      "proximaRecomendacion": "traer cuaderno con lapices",
+      "frecuencia": "2 veces por semana",
+      "proximaRecomendacion": "",
       "id_fonoaudiologo": 6,
       "id_servicio": 9,
-      "actualizadoEn": "2026-11-30T20:48:26.967Z"
+      "actualizadoEn": "2026-11-30T22:24:43.672Z"
+    },
+    "planesTerapia": {
+      "6": {
+        "estado": "En curso",
+        "objetivo": "generar frases cortas",
+        "totalSesiones": 8,
+        "frecuencia": "2 veces por semana",
+        "proximaRecomendacion": "",
+        "id_fonoaudiologo": 6,
+        "id_servicio": 9,
+        "actualizadoEn": "2026-11-30T22:24:43.672Z"
+      }
     }
   },
   "8": {

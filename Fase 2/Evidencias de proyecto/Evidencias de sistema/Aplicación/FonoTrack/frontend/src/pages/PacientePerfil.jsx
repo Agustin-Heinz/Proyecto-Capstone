@@ -1006,20 +1006,24 @@ export default function PacientePerfil() {
                           )}
                         </div>
 
-                        {seg.plan && (
+                        {seg.plan && (seg.plan.objetivo || seg.plan.frecuencia) && (
                           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
-                            <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '12px 14px' }}>
-                              <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', marginBottom: '4px' }}>Objetivo terapéutico</div>
-                              <div style={{ fontSize: '13.5px', fontWeight: '600', color: '#0f172a' }}>
-                                {seg.plan.objetivo || 'Definido en tu plan de atención'}
+                            {seg.plan.objetivo && (
+                              <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '12px 14px' }}>
+                                <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', marginBottom: '4px' }}>Objetivo terapéutico</div>
+                                <div style={{ fontSize: '13.5px', fontWeight: '600', color: '#0f172a' }}>
+                                  {seg.plan.objetivo}
+                                </div>
                               </div>
-                            </div>
-                            <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '12px 14px' }}>
-                              <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', marginBottom: '4px' }}>Frecuencia recomendada</div>
-                              <div style={{ fontSize: '13.5px', fontWeight: '600', color: '#0f172a' }}>
-                                {seg.plan.frecuencia || '1 vez por semana'}
+                            )}
+                            {seg.plan.frecuencia && (
+                              <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '12px 14px' }}>
+                                <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', marginBottom: '4px' }}>Frecuencia recomendada</div>
+                                <div style={{ fontSize: '13.5px', fontWeight: '600', color: '#0f172a' }}>
+                                  {seg.plan.frecuencia}
+                                </div>
                               </div>
-                            </div>
+                            )}
                           </div>
                         )}
 

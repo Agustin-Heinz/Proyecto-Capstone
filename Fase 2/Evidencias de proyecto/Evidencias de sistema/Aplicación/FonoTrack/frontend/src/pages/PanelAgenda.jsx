@@ -13,31 +13,23 @@ export default function PanelAgenda() {
       return;
     }
 
-    // Cargar datos del fonoaudiólogo para el saludo
-    fetch('http://localhost:3000/api/fonoaudiologos')
-      .then(res => res.json())
-      .then(fonos => {
-        if (Array.isArray(fonos)) {
-          const fono = fonos.find(f => f.id_fonoaudiologo === parseInt(perfilId));
-          if (fono && fono.nombre_completo) {
-            const primerNombre = fono.nombre_completo.split(' ')[0];
-            setNombreProfesional(primerNombre);
-          }
+    // Cargar datos del fonoaudiólogo y sus citas en paralelo
+    Promise.all([
+      fetch(`http://localhost:3000/api/fonoaudiologos/${perfilId}`).then(res => (res.ok ? res.json() : null)),
+      fetch(`http://localhost:3000/api/citas?id_fonoaudiologo=${perfilId}`).then(res => res.json())
+    ])
+      .then(([fono, datosBackend]) => {
+        if (fono && fono.nombre_completo) {
+          const primerNombre = fono.nombre_completo.split(' ')[0];
+          setNombreProfesional(primerNombre);
         }
-      })
-      .catch(err => console.error("Error cargando perfil:", err));
-
-    // Cargar las citas de la base de datos
-    fetch(`http://localhost:3000/api/citas?id_fonoaudiologo=${perfilId}`)
-      .then(respuesta => respuesta.json())
-      .then(datosBackend => {
         const listaSegura = Array.isArray(datosBackend) ? datosBackend : [];
         const citasOrdenadas = listaSegura.sort((a, b) => new Date(a.fecha) - new Date(b.fecha));
         setCitasHoy(citasOrdenadas);
         setCargando(false);
       })
       .catch(error => {
-        console.error("Error cargando citas desde MySQL:", error);
+        console.error("Error cargando datos del panel:", error);
         setCargando(false);
       });
   }, []);
@@ -84,13 +76,10 @@ export default function PanelAgenda() {
     return `${parseInt(d, 10)} ${meses[parseInt(m, 10) - 1]}`;
   };
 
-  // Ingresos acumulados del mes actual
-  const ingresosMes = citasHoy
-    .filter(c => {
-      const fechaCita = c.fecha ? String(c.fecha).split('T')[0] : '';
-      return fechaCita.startsWith(`${anioActual}-${mesActual}`);
-    })
-    .reduce((total, c) => total + (c.precio || 0), 0);
+  // Ingresos acumulados reales (citas pagadas y no anuladas, consistente con Análisis Operacional)
+  const ingresosAcumulados = citasHoy
+    .filter(c => c.estado_asistencia !== 'Anulada' && c.estado_pago === 'Pagado')
+    .reduce((total, c) => total + (Number(c.precio) || 0), 0);
 
   // Obtener fecha actual en formato legible
   const fechaHoyStr = new Date().toLocaleDateString('es-ES', {
@@ -151,8 +140,8 @@ export default function PanelAgenda() {
           icono={<CalendarFold size={22} color="#1e40af" />}
         />
         <MetricCard
-          titulo="Ingresos acumulados del mes"
-          valor={cargando ? "..." : `$${ingresosMes.toLocaleString('es-CL')}`}
+          titulo="Ingresos acumulados (Pagados)"
+          valor={cargando ? "..." : `$${ingresosAcumulados.toLocaleString('es-CL')}`}
           color="#eff6ff"
           icono={<DollarSign size={22} color="#1e40af" />}
         />

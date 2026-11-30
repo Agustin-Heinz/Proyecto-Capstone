@@ -171,8 +171,8 @@ export default function PanelPacientes() {
       setPlanTerapiaForm({
         estado: planActual.estado || 'En curso',
         objetivo: planActual.objetivo || '',
-        totalSesiones: planActual.totalSesiones || 8,
-        frecuencia: planActual.frecuencia || '1 vez por semana',
+        totalSesiones: planActual.totalSesiones || '',
+        frecuencia: planActual.frecuencia || '',
         proximaRecomendacion: planActual.proximaRecomendacion || ''
       });
       setDatosPacienteForm({
@@ -902,6 +902,7 @@ export default function PanelPacientes() {
                               type="number"
                               min="1"
                               max="100"
+                              placeholder="Ej: 8"
                               value={planTerapiaForm.totalSesiones}
                               onChange={e => setPlanTerapiaForm({ ...planTerapiaForm, totalSesiones: e.target.value })}
                               style={sidebarInputStyle}
@@ -914,6 +915,7 @@ export default function PanelPacientes() {
                               onChange={e => setPlanTerapiaForm({ ...planTerapiaForm, frecuencia: e.target.value })}
                               style={sidebarInputStyle}
                             >
+                              <option value="">Selecciona frecuencia...</option>
                               <option value="2 veces por semana">2 veces por semana</option>
                               <option value="1 vez por semana">1 vez por semana</option>
                               <option value="Cada 15 días">Cada 15 días</option>
