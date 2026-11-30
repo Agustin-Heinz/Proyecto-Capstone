@@ -212,10 +212,12 @@ const enviarMensajeWhatsApp = async (telefono, mensaje) => {
   }
 
   if (!whatsappListo) {
-    for (let i = 0; i < 15; i++) {
+    // Verificación rápida sin bloquear durante 15 segundos las peticiones HTTP
+    const intentos = whatsappAutenticado ? 2 : 1;
+    for (let i = 0; i < intentos; i++) {
       const listo = await asegurarClienteListo();
       if (listo) break;
-      await new Promise((r) => setTimeout(r, 1000));
+      if (i + 1 < intentos) await new Promise((r) => setTimeout(r, 800));
     }
   }
 

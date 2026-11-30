@@ -261,21 +261,19 @@ export default function Booking() {
     }
   };
 
-  // CARGA DE LOS DATOS Y DISPONIBILIDAD DESDE MYSQL
+  // CARGA DE LOS DATOS Y DISPONIBILIDAD DESDE MYSQL EN PARALELO
   useEffect(() => {
     const cargarDatos = async () => {
       try {
-        const resFonos = await fetch('http://localhost:3000/api/fonoaudiologos');
-        const fonos = await resFonos.json();
+        const [resFono, resDisp] = await Promise.all([
+          fetch(`http://localhost:3000/api/fonoaudiologos/${profId}`),
+          fetch(`http://localhost:3000/api/disponibilidad?id_fonoaudiologo=${profId}&id_servicio=${servId}`)
+        ]);
 
-        const resServs = await fetch(`http://localhost:3000/api/servicios?id_fonoaudiologo=${profId}`);
-        const servs = await resServs.json();
-
-        const resDisp = await fetch(`http://localhost:3000/api/disponibilidad?id_fonoaudiologo=${profId}&id_servicio=${servId}`);
+        const fonoReal = resFono.ok ? await resFono.json() : null;
         const disp = await resDisp.json();
-
-        const fonoReal = fonos.find(f => f.id_fonoaudiologo === parseInt(profId));
-        const servReal = servs.find(srv => srv.id_servicios === parseInt(servId));
+        const servs = Array.isArray(fonoReal?.servicios) ? fonoReal.servicios : [];
+        const servReal = servs.find(srv => srv.id_servicios === parseInt(servId)) || servs[0] || null;
 
         setP(fonoReal);
         setS(servReal);

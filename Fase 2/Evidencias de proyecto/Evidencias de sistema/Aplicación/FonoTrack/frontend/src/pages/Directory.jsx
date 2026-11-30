@@ -45,18 +45,9 @@ export default function Directory() {
         setListaComunas(datosComunas);
         setListaCatalogo(Array.isArray(datosCatalogo) ? datosCatalogo : []);
 
-        const procesarDatos = await Promise.all(datosFonos.map(async (fono) => {
-          const resResenas = await fetch(`http://localhost:3000/api/resenas/${fono.id_fonoaudiologo}`);
-          const reseñasReal = await resResenas.json();
-
-          let ratingReal = 5.0;
-          let cantidadResenas = 0;
-
-          if (reseñasReal && reseñasReal.length > 0) {
-            cantidadResenas = reseñasReal.length;
-            const suma = reseñasReal.reduce((acc, r) => acc + r.calificacion, 0);
-            ratingReal = suma / cantidadResenas;
-          }
+        const procesarDatos = (Array.isArray(datosFonos) ? datosFonos : []).map((fono) => {
+          const ratingReal = typeof fono.rating === 'number' ? fono.rating : 5.0;
+          const cantidadResenas = typeof fono.cantidad_resenas === 'number' ? fono.cantidad_resenas : 0;
 
           const nombresServicios = Array.isArray(fono.servicios)
             ? fono.servicios.map(s => s.nombre_servicio)
@@ -79,7 +70,7 @@ export default function Directory() {
             especialidades: todasEspecialidades,
             foto_perfil: fono.foto_perfil
           };
-        }));
+        });
 
         setProfesionalesBD(procesarDatos);
       } catch (error) {

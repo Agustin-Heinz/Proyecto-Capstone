@@ -17,18 +17,14 @@ export default function Detail() {
   // Función para cargar los datos (la separamos para poder llamarla al guardar un comentario)
   const cargarDatos = async () => {
     try {
-      // Cargamos el perfil y las reseñas al mismo tiempo
+      // Cargamos el perfil individual y las reseñas en paralelo
       const [resFono, resResenas] = await Promise.all([
-        fetch('http://localhost:3000/api/fonoaudiologos'),
+        fetch(`http://localhost:3000/api/fonoaudiologos/${id}`),
         fetch(`http://localhost:3000/api/resenas/${id}`)
       ]);
 
-      const datosFonos = await resFono.json();
+      const fonoReal = resFono.ok ? await resFono.json() : null;
       const datosResenas = await resResenas.json();
-
-      const fonoReal = Array.isArray(datosFonos)
-        ? datosFonos.find(prof => prof.id_fonoaudiologo === parseInt(id))
-        : null;
 
       if (fonoReal) {
         setP({

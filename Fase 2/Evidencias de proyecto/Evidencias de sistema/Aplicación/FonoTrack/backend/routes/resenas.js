@@ -36,15 +36,22 @@ router.get('/:id_fonoaudiologo', async (req, res) => {
       orderBy: { fecha_creacion: 'desc' }
     });
 
-    const todosLosPacientes = await prisma.pacientes.findMany();
+    if (listaResenas.length === 0) {
+      return res.status(200).json([]);
+    }
 
-    const resenasCompletas = listaResenas.map(resena => {
-      const paciente = todosLosPacientes.find(p => p.id_paciente === resena.id_paciente);
-      return {
-        ...resena,
-        nombre_paciente: paciente ? paciente.nombre_completo : "Paciente Anónimo"
-      };
+    const idsPacientes = [...new Set(listaResenas.map(r => r.id_paciente).filter(Boolean))];
+    const pacientes = await prisma.pacientes.findMany({
+      where: { id_paciente: { in: idsPacientes } },
+      select: { id_paciente: true, nombre_completo: true }
     });
+
+    const mapaPacientes = new Map(pacientes.map(p => [p.id_paciente, p.nombre_completo]));
+
+    const resenasCompletas = listaResenas.map(resena => ({
+      ...resena,
+      nombre_paciente: mapaPacientes.get(resena.id_paciente) || "Paciente Anónimo"
+    }));
 
     res.status(200).json(resenasCompletas);
   } catch (error) {

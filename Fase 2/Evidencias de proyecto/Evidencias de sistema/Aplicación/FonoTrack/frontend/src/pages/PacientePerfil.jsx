@@ -2,7 +2,7 @@ import React, { useState, useEffect, useId } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { 
   User, ChevronDown, ChevronRight, CheckCircle2, AlertCircle, Calendar, Clock,
-   MapPin, FileText, X, Menu, RefreshCw, Trash2, ClipboardList, LayoutGrid, Stethoscope, ArrowLeft, BookOpen, FileDown, Star
+   MapPin, FileText, X, Menu, RefreshCw, Trash2, ClipboardList, LayoutGrid, Stethoscope, ArrowLeft, BookOpen, FileDown, Star, Activity
 } from 'lucide-react';
 import {
   exportarFichaClinicaPDF,
@@ -28,6 +28,7 @@ export default function PacientePerfil() {
   const [datosPaciente, setDatosPaciente] = useState(null);
   const [citas, setCitas] = useState([]);
   const [fichas, setFichas] = useState([]);
+  const [fonoaudiologosLista, setFonoaudiologosLista] = useState([]);
   const [cargando, setCargando] = useState(true);
 
   // Cita seleccionada (modal en vista Citas) y Ficha seleccionada (vista detallada en Mis Fichas)
@@ -74,9 +75,9 @@ export default function PacientePerfil() {
     const cargarPortal = async () => {
       try {
         const [resPac, resCitas, resFichas, resFonos] = await Promise.all([
-          fetch(`http://localhost:3000/api/pacientes/${idPaciente}`),
-          fetch('http://localhost:3000/api/citas?incluir_anuladas=true'),
-          fetch(`http://localhost:3000/api/fichas/${idPaciente}`),
+          fetch(`http://localhost:3000/api/pacientes/${idPaciente}`, { cache: 'no-store' }),
+          fetch(`http://localhost:3000/api/citas?id_paciente=${idPaciente}&incluir_anuladas=true`, { cache: 'no-store' }),
+          fetch(`http://localhost:3000/api/fichas/${idPaciente}`, { cache: 'no-store' }),
           fetch('http://localhost:3000/api/fonoaudiologos')
         ]);
 
@@ -95,6 +96,7 @@ export default function PacientePerfil() {
         const citasSeguras = Array.isArray(todasCitas) ? todasCitas : [];
         const fichasSeguras = Array.isArray(datosFichas) ? datosFichas : [];
         const fonosSeguros = Array.isArray(listaFonos) ? listaFonos : [];
+        setFonoaudiologosLista(fonosSeguros);
 
         // Filtrar citas del paciente y cruzar con datos del fonoaudiólogo
         const misCitas = citasSeguras
@@ -123,8 +125,11 @@ export default function PacientePerfil() {
           if (Array.isArray(citaConFicha.evoluciones_Sesion)) {
             citaConFicha.evoluciones_Sesion.forEach(evo => {
               listaEvoluciones.push({
-                id_evolucion: evo.id_evolucion || `${citaConFicha.id_citas}-${Math.random()}`,
+                id_fichas: evo.id_fichas,
+                id_evolucion: evo.id_fichas || evo.id_evolucion || `${citaConFicha.id_citas}-${Math.random()}`,
                 id_citas: citaConFicha.id_citas,
+                id_fonoaudiologo: citaConFicha.id_fonoaudiologo,
+                id_servicio: citaConFicha.id_servicio,
                 nombre_servicio: citaOriginal?.nombre_servicio || 'Sesión Fonoaudiológica',
                 duracion_minutos: citaOriginal?.duracion_minutos || 50,
                 nombre_fono: fono ? fono.nombre_completo : 'Fonoaudiólogo Especialista',
@@ -150,6 +155,34 @@ export default function PacientePerfil() {
 
     cargarPortal();
   }, []);
+
+  // Marcar o desmarcar las tareas para el hogar como realizadas
+  const [actualizandoTareaId, setActualizandoTareaId] = useState(null);
+  const toggleTareaHogar = async (idFicha, completadaActual) => {
+    if (!idFicha) return;
+    let idPaciente = datosPaciente?.id_paciente || parseInt(localStorage.getItem('perfilId'));
+    if (!idPaciente || isNaN(idPaciente)) idPaciente = 1;
+
+    setActualizandoTareaId(String(idFicha));
+    try {
+      const res = await fetch(`http://localhost:3000/api/pacientes/${idPaciente}/tareas-hogar`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id_ficha: idFicha, completada: !completadaActual })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setDatosPaciente(prev => ({
+          ...(prev || { id_paciente: idPaciente }),
+          tareasCompletadas: data.tareasCompletadas || {}
+        }));
+      }
+    } catch (error) {
+      console.error('Error actualizando estado de tarea:', error);
+    } finally {
+      setActualizandoTareaId(null);
+    }
+  };
 
   // Envai la confirmación o anulación a MySQL para liberar u ocupar la hora real
   const actualizarEstadoCita = async (idCita, nuevoEstado) => {
@@ -213,6 +246,68 @@ export default function PacientePerfil() {
     filtroCitas === 'atendidas' ? citasAtendidas : citasAnuladas;
 
   const cantidadSinConfirmar = citasAgendadas.filter(c => obtenerEstadoConfirmacion(c) === 'Pendiente a confirmar').length;
+
+  // Construir lista de seguimientos/continuidad SOLO para especialistas que activaron un plan terapéutico continuo
+  // (las atenciones puntuales como lavado de oídos quedan solo en Mis Citas y Mis Fichas)
+  const seguimientosPorFono = (() => {
+    const mapaPlanes = { ...(datosPaciente?.planesTerapia || {}) };
+    if (datosPaciente?.planTerapia && typeof datosPaciente.planTerapia === 'object') {
+      const claveFallback = String(datosPaciente.planTerapia.id_fonoaudiologo || 'default');
+      if (!mapaPlanes[claveFallback]) {
+        mapaPlanes[claveFallback] = datosPaciente.planTerapia;
+      }
+    }
+
+    const idsFonoSet = new Set();
+    Object.entries(mapaPlanes).forEach(([key, plan]) => {
+      if (!plan || plan.estado === 'Atención puntual') return;
+      const idNum = Number(plan.id_fonoaudiologo || key);
+      if (idNum && !isNaN(idNum)) idsFonoSet.add(idNum);
+    });
+
+    return Array.from(idsFonoSet).map(idFono => {
+      const fonoInfo = fonoaudiologosLista.find(f => Number(f.id_fonoaudiologo) === idFono) || null;
+      const citasFono = citas.filter(c => Number(c.id_fonoaudiologo) === idFono);
+      const citasAtendidasFono = citasAtendidas.filter(c => Number(c.id_fonoaudiologo) === idFono);
+      const citasAgendadasFono = citasAgendadas.filter(c => Number(c.id_fonoaudiologo) === idFono);
+      const fichasFono = fichas.filter(f => Number(f.id_fonoaudiologo) === idFono);
+      const plan = mapaPlanes[String(idFono)] || null;
+
+      const ultimaCitaFono = citasAtendidasFono[citasAtendidasFono.length - 1] || citasAgendadasFono[0] || citasFono[citasFono.length - 1] || null;
+      const ultimaFichaConTarea = fichasFono.find(f => f.actividades_hogar && String(f.actividades_hogar).trim() !== '') || null;
+      const primerServicioFono = Array.isArray(fonoInfo?.servicios) && fonoInfo.servicios.length > 0
+        ? fonoInfo.servicios[0].id_servicios
+        : null;
+
+      const idServicioContinuidad =
+        plan?.id_servicio ||
+        ultimaCitaFono?.id_servicio ||
+        ultimaFichaConTarea?.id_servicio ||
+        primerServicioFono ||
+        null;
+
+      const sesionesRealizadas = Math.max(citasAtendidasFono.length, fichasFono.length);
+      const metaSesiones = plan?.totalSesiones || Math.max(sesionesRealizadas, 8);
+      const porcentajeAvance = Math.min(100, Math.round((sesionesRealizadas / metaSesiones) * 100));
+      const estadoTerapia = plan?.estado || (citasAgendadasFono.length > 0 ? 'En curso' : 'Seguimiento activo');
+
+      return {
+        idFono,
+        nombreFono: fonoInfo?.nombre_completo || ultimaCitaFono?.nombre_fono || fichasFono[0]?.nombre_fono || 'Fonoaudiólogo Especialista',
+        fotoFono: fonoInfo?.foto_perfil || ultimaCitaFono?.foto_fono || fichasFono[0]?.foto_fono || null,
+        especialidadFono: fonoInfo?.subespecialidad || ultimaCitaFono?.especialidad_fono || 'Fonoaudiología',
+        nombreServicio: ultimaCitaFono?.nombre_servicio || fichasFono[0]?.nombre_servicio || fonoInfo?.servicios?.[0]?.nombre_servicio || 'Sesión Fonoaudiológica',
+        plan,
+        estadoTerapia,
+        sesionesRealizadas,
+        metaSesiones,
+        porcentajeAvance,
+        proximaCita: citasAgendadasFono[0] || null,
+        ultimaFichaConTarea,
+        idServicioContinuidad
+      };
+    });
+  })();
 
   const formatearFecha = (fechaIso) => {
     if (!fechaIso) return 'Sin fecha';
@@ -478,6 +573,38 @@ export default function PacientePerfil() {
               {fichas.length > 0 && (
                 <span style={{ backgroundColor: vistaActiva === 'fichas' ? '#1e40af' : '#e2e8f0', color: vistaActiva === 'fichas' ? '#ffffff' : '#475569', fontSize: '11px', fontWeight: '800', padding: '2px 8px', borderRadius: '999px' }}>
                   {fichas.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              onClick={() => {
+                setVistaActiva('seguimiento');
+                setMenuPacienteAbierto(false);
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                width: '100%',
+                padding: '12px 14px',
+                borderRadius: '10px',
+                border: 'none',
+                backgroundColor: vistaActiva === 'seguimiento' ? '#eff6ff' : 'transparent',
+                color: vistaActiva === 'seguimiento' ? '#1e40af' : '#475569',
+                fontWeight: vistaActiva === 'seguimiento' ? '700' : '600',
+                fontSize: '14px',
+                cursor: 'pointer',
+                transition: 'all 0.2s'
+              }}
+            >
+              <span style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <Activity size={18} color={vistaActiva === 'seguimiento' ? '#1e40af' : '#64748b'} />
+                Mi Seguimiento
+              </span>
+              {seguimientosPorFono.length > 0 && (
+                <span style={{ backgroundColor: vistaActiva === 'seguimiento' ? '#1e40af' : '#e2e8f0', color: vistaActiva === 'seguimiento' ? '#ffffff' : '#475569', fontSize: '11px', fontWeight: '800', padding: '2px 8px', borderRadius: '999px' }}>
+                  {seguimientosPorFono.length}
                 </span>
               )}
             </button>
@@ -761,6 +888,196 @@ export default function PacientePerfil() {
                 )}
               </div>
 
+            </div>
+          ) : vistaActiva === 'seguimiento' ? (
+            /* VISTA DE MI SEGUIMIENTO (Soporta múltiples especialistas y terapias en paralelo) */
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+              <div style={{ backgroundColor: '#ffffff', borderRadius: '16px', border: '1px solid #e2e8f0', padding: '22px 24px', boxShadow: '0 2px 10px rgba(0,0,0,0.02)' }}>
+                <h2 style={{ margin: 0, fontSize: '20px', fontWeight: '800', color: '#0f172a' }}>
+                  Seguimiento y Continuidad de Terapias
+                </h2>
+                <p style={{ margin: '5px 0 0 0', fontSize: '13.5px', color: '#64748b' }}>
+                  Revisa el avance de cada tratamiento por especialista, marca tus tareas para el hogar y agenda tus próximas sesiones de continuidad.
+                </p>
+              </div>
+
+              {seguimientosPorFono.length === 0 ? (
+                <div style={{ backgroundColor: '#ffffff', borderRadius: '16px', border: '1px dashed #cbd5e1', padding: '44px 24px', textAlign: 'center' }}>
+                  <Activity size={34} color="#94a3b8" style={{ marginBottom: '10px' }} />
+                  <div style={{ fontSize: '16px', fontWeight: '700', color: '#334155', marginBottom: '6px' }}>
+                    No tienes terapias de seguimiento activo
+                  </div>
+                  <div style={{ fontSize: '13.5px', color: '#64748b', marginBottom: '18px' }}>
+                    Las atenciones puntuales (como consultas únicas o lavados de oídos) se muestran en <strong>Mis Citas</strong> y <strong>Mis Fichas</strong>. Cuando tu fonoaudiólogo active un plan terapéutico continuo, aparecerá aquí con tu progreso y continuidad.
+                  </div>
+                  <Link
+                    to="/directorio"
+                    style={{ display: 'inline-block', backgroundColor: '#1a365d', color: '#ffffff', padding: '10px 20px', borderRadius: '8px', textDecoration: 'none', fontWeight: '700', fontSize: '13.5px' }}
+                  >
+                    Buscar especialista
+                  </Link>
+                </div>
+              ) : (
+                seguimientosPorFono.map(seg => {
+                  const estilosEstado = {
+                    'En curso': { bg: '#dbeafe', text: '#1e40af', border: '#bfdbfe' },
+                    'En evaluación': { bg: '#fef3c7', text: '#92400e', border: '#fde68a' },
+                    'Pausado': { bg: '#f1f5f9', text: '#475569', border: '#cbd5e1' },
+                    'Alta clínica': { bg: '#dcfce7', text: '#166534', border: '#bbf7d0' }
+                  }[seg.estadoTerapia] || { bg: '#eff6ff', text: '#1e40af', border: '#bfdbfe' };
+
+                  const idFichaTarea = seg.ultimaFichaConTarea?.id_fichas;
+                  const tareaRealizada = Boolean(
+                    idFichaTarea && datosPaciente?.tareasCompletadas?.[String(idFichaTarea)]?.completada
+                  );
+
+                  return (
+                    <div
+                      key={seg.idFono}
+                      style={{
+                        backgroundColor: '#ffffff',
+                        borderRadius: '16px',
+                        border: '1px solid #dbeafe',
+                        boxShadow: '0 2px 10px rgba(30,64,175,0.04)',
+                        overflow: 'hidden'
+                      }}
+                    >
+                      <div style={{ padding: '18px 24px', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+                          {renderAvatarFono(seg.fotoFono, seg.nombreFono, 50)}
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                              <span style={{ fontWeight: '800', fontSize: '16px', color: '#0f172a' }}>{seg.nombreFono}</span>
+                              <span style={{
+                                backgroundColor: estilosEstado.bg,
+                                color: estilosEstado.text,
+                                border: `1px solid ${estilosEstado.border}`,
+                                fontSize: '11.5px',
+                                fontWeight: '700',
+                                padding: '3px 10px',
+                                borderRadius: '999px'
+                              }}>
+                                {seg.estadoTerapia}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: '13px', color: '#64748b', marginTop: '3px' }}>
+                              {seg.especialidadFono} • {seg.nombreServicio}
+                            </div>
+                          </div>
+                        </div>
+
+                        {seg.idServicioContinuidad && seg.estadoTerapia !== 'Alta clínica' && (
+                          <Link
+                            to={`/reserva/${seg.idFono}/${seg.idServicioContinuidad}`}
+                            style={{
+                              backgroundColor: '#1a365d',
+                              color: '#ffffff',
+                              padding: '9px 16px',
+                              borderRadius: '9px',
+                              textDecoration: 'none',
+                              fontSize: '13px',
+                              fontWeight: '700',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px'
+                            }}
+                          >
+                            <Calendar size={14} /> Agendar sesión de continuidad
+                          </Link>
+                        )}
+                      </div>
+
+                      <div style={{ padding: '20px 24px', backgroundColor: '#f8fafc', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#475569', fontWeight: '600', marginBottom: '6px' }}>
+                            <span>
+                              {seg.plan
+                                ? <>Avance del plan: <strong style={{ color: '#0f172a' }}>{seg.sesionesRealizadas} de {seg.metaSesiones} sesiones</strong></>
+                                : <>Sesiones realizadas con este especialista: <strong style={{ color: '#0f172a' }}>{seg.sesionesRealizadas}</strong></>}
+                            </span>
+                            {seg.plan && (
+                              <span style={{ color: '#1e40af', fontWeight: '800' }}>{seg.porcentajeAvance}%</span>
+                            )}
+                          </div>
+                          {seg.plan && (
+                            <div style={{ width: '100%', height: '9px', backgroundColor: '#e2e8f0', borderRadius: '999px', overflow: 'hidden' }}>
+                              <div style={{ width: `${seg.porcentajeAvance}%`, height: '100%', backgroundColor: seg.estadoTerapia === 'Alta clínica' ? '#16a34a' : '#2563eb', borderRadius: '999px', transition: 'width 0.3s ease' }} />
+                            </div>
+                          )}
+                        </div>
+
+                        {seg.plan && (
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
+                            <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '12px 14px' }}>
+                              <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', marginBottom: '4px' }}>Objetivo terapéutico</div>
+                              <div style={{ fontSize: '13.5px', fontWeight: '600', color: '#0f172a' }}>
+                                {seg.plan.objetivo || 'Definido en tu plan de atención'}
+                              </div>
+                            </div>
+                            <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '12px 14px' }}>
+                              <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', marginBottom: '4px' }}>Frecuencia recomendada</div>
+                              <div style={{ fontSize: '13.5px', fontWeight: '600', color: '#0f172a' }}>
+                                {seg.plan.frecuencia || '1 vez por semana'}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {seg.proximaCita && (
+                          <div style={{ backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '10px', padding: '10px 14px', fontSize: '13px', color: '#166534', display: 'flex', alignItems: 'center', gap: '8px', fontWeight: '600' }}>
+                            <Clock size={15} />
+                            Próxima sesión agendada: {formatearFecha(seg.proximaCita.fecha)} a las {obtenerHora(seg.proximaCita.hora_inicio)} hrs
+                          </div>
+                        )}
+
+                        {seg.plan?.proximaRecomendacion && (
+                          <div style={{ backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '11px 14px', fontSize: '13px', color: '#1e3a8a' }}>
+                            <strong>Indicación de tu especialista:</strong> {seg.plan.proximaRecomendacion}
+                          </div>
+                        )}
+
+                        {seg.ultimaFichaConTarea && (
+                          <div style={{ backgroundColor: '#ffffff', border: `1px solid ${tareaRealizada ? '#bbf7d0' : '#e2e8f0'}`, borderRadius: '12px', padding: '14px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px' }}>
+                            <div style={{ flex: 1, minWidth: '220px' }}>
+                              <div style={{ fontSize: '11.5px', fontWeight: '700', color: '#1e40af', textTransform: 'uppercase', marginBottom: '4px' }}>
+                                Última tarea para el hogar ({formatearFecha(seg.ultimaFichaConTarea.fecha)})
+                              </div>
+                              <div style={{ fontSize: '13.5px', color: '#334155', whiteSpace: 'pre-line', textDecoration: tareaRealizada ? 'line-through' : 'none', opacity: tareaRealizada ? 0.7 : 1 }}>
+                                {seg.ultimaFichaConTarea.actividades_hogar}
+                              </div>
+                            </div>
+
+                            {idFichaTarea && (
+                              <button
+                                type="button"
+                                disabled={actualizandoTareaId === String(idFichaTarea)}
+                                onClick={() => toggleTareaHogar(idFichaTarea, tareaRealizada)}
+                                style={{
+                                  backgroundColor: tareaRealizada ? '#dcfce7' : '#ffffff',
+                                  color: tareaRealizada ? '#166534' : '#1a365d',
+                                  border: `1px solid ${tareaRealizada ? '#86efac' : '#cbd5e1'}`,
+                                  padding: '8px 14px',
+                                  borderRadius: '8px',
+                                  fontSize: '12.5px',
+                                  fontWeight: '700',
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  flexShrink: 0
+                                }}
+                              >
+                                <CheckCircle2 size={15} />
+                                {tareaRealizada ? 'Tarea realizada' : 'Marcar como realizada'}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
           ) : vistaActiva === 'citas' ? (
             /* VISTA DE MIS CITAS (Con las 3 pastillas y modal de acción) */

@@ -32,10 +32,106 @@ const normalizarRut = (rut) => {
   return String(rut).replace(/[^0-9kK]/g, '').toUpperCase();
 };
 
-// Detecta ubicación (comuna), público objetivo (Infantil / Adultos) y subespecialidad según lo que consultó el usuario
-const detectarFiltrosDirectorio = (textoUsuario = '', respuestaIA = '', comunasBD = [], catalogoBD = []) => {
+const buscarEnCatalogo = (textoNorm, catalogoOrdenado = [], publicoSugerido = null) => {
+  if (!textoNorm) return null;
+  if (publicoSugerido) {
+    for (const item of catalogoOrdenado) {
+      if (item.publico_objetivo !== publicoSugerido) continue;
+      const servNorm = normalizarTexto(item.nombre_servicio);
+      if (servNorm && textoNorm.includes(servNorm)) {
+        return item.nombre_servicio;
+      }
+    }
+  }
+  for (const item of catalogoOrdenado) {
+    const servNorm = normalizarTexto(item.nombre_servicio);
+    if (servNorm && textoNorm.includes(servNorm)) {
+      return item.nombre_servicio;
+    }
+  }
+  return null;
+};
+
+const buscarAliasEnCatalogo = (clave, catalogoBD = [], publicoSugerido = null) => {
+  if (publicoSugerido) {
+    const coincidenciaPublico = catalogoBD.find(
+      (c) =>
+        c.publico_objetivo === publicoSugerido &&
+        normalizarTexto(c.nombre_servicio).includes(clave)
+    );
+    if (coincidenciaPublico) return coincidenciaPublico.nombre_servicio;
+  }
+  const coincidenciaGeneral = catalogoBD.find((c) =>
+    normalizarTexto(c.nombre_servicio).includes(clave)
+  );
+  return coincidenciaGeneral ? coincidenciaGeneral.nombre_servicio : null;
+};
+
+// Extrae y limpia la etiqueta estructurada [[ESPECIALIDAD: ...]] de la respuesta de Gemini
+const extraerTagEspecialidadIA = (respuestaIA = '', catalogoBD = [], publicoSugerido = null) => {
+  const textoOriginal = String(respuestaIA || '');
+  const match = textoOriginal.match(/\[\[\s*ESPECIALIDAD\s*:\s*([^\]]+)\s*\]\]/i);
+  const respuestaLimpia = textoOriginal
+    .replace(/\n?\s*\[\[\s*ESPECIALIDAD\s*:\s*[^\]]+\s*\]\]\s*/gi, '')
+    .trim();
+
+  if (!match) {
+    return { respuestaLimpia, especialidadDesdeTag: null, iaIndicoNinguna: false };
+  }
+
+  const valorTag = match[1].trim();
+  const valorNorm = normalizarTexto(valorTag);
+  if (!valorNorm || ['ninguna', 'ninguno', 'none', 'null', 'n/a', 'no aplica'].includes(valorNorm)) {
+    return { respuestaLimpia, especialidadDesdeTag: null, iaIndicoNinguna: true };
+  }
+
+  const catalogoOrdenado = [...catalogoBD].sort(
+    (a, b) => String(b.nombre_servicio || '').length - String(a.nombre_servicio || '').length
+  );
+
+  // 1. Coincidencia exacta en catálogo (priorizando público objetivo)
+  const exacta =
+    (publicoSugerido &&
+      catalogoOrdenado.find(
+        (c) => c.publico_objetivo === publicoSugerido && normalizarTexto(c.nombre_servicio) === valorNorm
+      )) ||
+    catalogoOrdenado.find((c) => normalizarTexto(c.nombre_servicio) === valorNorm);
+
+  if (exacta) {
+    return { respuestaLimpia, especialidadDesdeTag: exacta.nombre_servicio, iaIndicoNinguna: false };
+  }
+
+  // 2. Coincidencia parcial en catálogo
+  const parcial =
+    (publicoSugerido &&
+      catalogoOrdenado.find(
+        (c) =>
+          c.publico_objetivo === publicoSugerido &&
+          (normalizarTexto(c.nombre_servicio).includes(valorNorm) || valorNorm.includes(normalizarTexto(c.nombre_servicio)))
+      )) ||
+    catalogoOrdenado.find(
+      (c) =>
+        normalizarTexto(c.nombre_servicio).includes(valorNorm) || valorNorm.includes(normalizarTexto(c.nombre_servicio))
+    );
+
+  return {
+    respuestaLimpia,
+    especialidadDesdeTag: parcial ? parcial.nombre_servicio : valorTag,
+    iaIndicoNinguna: false
+  };
+};
+
+// Detecta ubicación (comuna), público objetivo (Infantil / Adultos) y subespecialidad según lo que consultó el usuario y lo que recomendó la IA
+const detectarFiltrosDirectorio = (
+  textoUsuario = '',
+  respuestaIA = '',
+  comunasBD = [],
+  catalogoBD = [],
+  opciones = {}
+) => {
   const txtUsuarioNorm = normalizarTexto(textoUsuario);
   const txtIANorm = normalizarTexto(respuestaIA);
+  const { especialidadDesdeTag = null, iaIndicoNinguna = false } = opciones;
 
   // 1. Detectar ubicación (comuna) según lo que escribió el usuario
   const comunasOrdenadas = [...comunasBD].sort(
@@ -70,68 +166,57 @@ const detectarFiltrosDirectorio = (textoUsuario = '', respuestaIA = '', comunasB
   }
 
   // 3. Detectar subespecialidad:
-  // Si el usuario ya indicó una comuna o un público, solo filtrar por subespecialidad si el propio usuario mencionó síntomas o un área en su mensaje
   const mapaAlias = [
-    { regex: /\b(dislalia|pronunciar|erre|articulacion|habla)\b/, clave: 'dislalia', fallback: 'Lenguaje infantil' },
+    { regex: /\b(dislalia|pronunciar|pronunciacion|erre|articulacion|habla|palabras)\b/, clave: 'dislalia', fallback: 'Lenguaje infantil' },
     { regex: /\b(tea|autismo|espectro autista)\b/, clave: 'espectro autista', fallback: 'Espectro autista (TEA)' },
-    { regex: /\b(frenillo|lactancia)\b/, clave: 'frenillo', fallback: 'Lactancia y frenillo lingual' },
-    { regex: /\b(motricidad orofacial|miofuncional)\b/, clave: 'motricidad orofacial', fallback: 'Motricidad orofacial' },
-    { regex: /\b(lenguaje|tarda en hablar|retraso del lenguaje|tel)\b/, clave: 'lenguaje infantil', fallback: 'Lenguaje infantil' },
-    { regex: /\b(voz|vocal|disfonia|ronquera|cuerdas vocales|afonia)\b/, clave: 'voz', fallback: 'Voz' },
-    { regex: /\b(acv|accidente cerebrovascular|afasia|post acv)\b/, clave: 'acv', fallback: 'Rehabilitación post ACV' },
-    { regex: /\b(disfagia|deglucion|tragar|ahogo al comer)\b/, clave: 'deglucion', fallback: 'Deglución (disfagia)' },
-    { regex: /\b(tartamudez|fluidez|tartamudea)\b/, clave: 'tartamudez', fallback: 'Tartamudez' },
-    { regex: /\b(lavado de oidos|cerumen|tapon de oido)\b/, clave: 'lavado de oidos', fallback: null },
-    { regex: /\b(auditiva|vestibular|vertigo|hipoacusia|audicion)\b/, clave: 'auditiva', fallback: null }
+    { regex: /\b(frenillo|lactancia|mamar|succion)\b/, clave: 'frenillo', fallback: 'Lactancia y frenillo lingual' },
+    { regex: /\b(motricidad orofacial|miofuncional|masticar|respiracion oral|respirador oral)\b/, clave: 'motricidad orofacial', fallback: 'Motricidad orofacial' },
+    { regex: /\b(lenguaje|tarda en hablar|no habla|habla poco|retraso del lenguaje|tel)\b/, clave: 'lenguaje infantil', fallback: 'Lenguaje infantil' },
+    { regex: /\b(voz|vocal|disfonia|ronquera|ronco|ronca|cuerdas vocales|afonia|afonica|afonico)\b/, clave: 'voz', fallback: 'Voz' },
+    { regex: /\b(acv|accidente cerebrovascular|derrame|afasia|post acv|cognitiva|memoria)\b/, clave: 'acv', fallback: 'Rehabilitación post ACV' },
+    { regex: /\b(disfagia|deglucion|tragar|atoro|atora|ahogo al comer|atraganta)\b/, clave: 'deglucion', fallback: 'Deglución (disfagia)' },
+    { regex: /\b(tartamudez|fluidez|tartamudea|traba al hablar)\b/, clave: 'tartamudez', fallback: 'Tartamudez' },
+    { regex: /\b(lavado de oidos|cerumen|tapon de oido|oido tapado)\b/, clave: 'lavado de oidos', fallback: 'Lavado de oídos infantil y adultos' },
+    { regex: /\b(auditiva|vestibular|vertigo|mareo|mareos|hipoacusia|audicion|escucha mal|sordera)\b/, clave: 'auditiva', fallback: 'Rehabilitación auditiva y vestibular' }
   ];
 
-  let subespecialidadSugerida = null;
   const catalogoOrdenado = [...catalogoBD].sort(
     (a, b) => String(b.nombre_servicio || '').length - String(a.nombre_servicio || '').length
   );
 
-  // Primero buscar coincidencia directa en el texto del usuario
-  for (const item of catalogoOrdenado) {
-    const servNorm = normalizarTexto(item.nombre_servicio);
-    if (servNorm && txtUsuarioNorm.includes(servNorm)) {
-      subespecialidadSugerida = item.nombre_servicio;
-      break;
-    }
+  // Prioridad 1: Etiqueta explícita entregada por la IA al recomendar una subespecialidad
+  let subespecialidadSugerida = especialidadDesdeTag || null;
+
+  // Prioridad 2: Coincidencia directa en el texto del usuario
+  if (!subespecialidadSugerida) {
+    subespecialidadSugerida = buscarEnCatalogo(txtUsuarioNorm, catalogoOrdenado, publicoSugerido);
   }
 
   if (!subespecialidadSugerida) {
     for (const alias of mapaAlias) {
       if (alias.regex.test(txtUsuarioNorm)) {
-        const encontradoCatalogo = catalogoBD.find((c) =>
-          normalizarTexto(c.nombre_servicio).includes(alias.clave)
-        );
-        subespecialidadSugerida = encontradoCatalogo ? encontradoCatalogo.nombre_servicio : alias.fallback;
+        subespecialidadSugerida =
+          buscarAliasEnCatalogo(alias.clave, catalogoBD, publicoSugerido) || alias.fallback;
         break;
       }
     }
   }
 
-  // Solo buscar subespecialidad en la respuesta de la IA si el usuario NO estaba haciendo una búsqueda únicamente por comuna o público
-  const soloPidioComunaOPublico = Boolean((ubicacionSugerida || publicoSugerido) && !subespecialidadSugerida);
-  if (!subespecialidadSugerida && !soloPidioComunaOPublico) {
-    for (const item of catalogoOrdenado) {
-      const servNorm = normalizarTexto(item.nombre_servicio);
-      if (servNorm && txtIANorm.includes(servNorm)) {
-        subespecialidadSugerida = item.nombre_servicio;
-        break;
-      }
-    }
+  // Prioridad 3: Extraer la subespecialidad recomendada dentro de la respuesta de la IA
+  // (solo se omite si la IA indicó explícitamente NINGUNA por ser una consulta genérica de comuna/público sin síntomas)
+  if (!subespecialidadSugerida && txtIANorm && !iaIndicoNinguna) {
+    subespecialidadSugerida = buscarEnCatalogo(txtIANorm, catalogoOrdenado, publicoSugerido);
+
     if (!subespecialidadSugerida) {
       for (const alias of mapaAlias) {
         if (alias.regex.test(txtIANorm)) {
-          const encontradoCatalogo = catalogoBD.find((c) =>
-            normalizarTexto(c.nombre_servicio).includes(alias.clave)
-          );
-          subespecialidadSugerida = encontradoCatalogo ? encontradoCatalogo.nombre_servicio : alias.fallback;
+          subespecialidadSugerida =
+            buscarAliasEnCatalogo(alias.clave, catalogoBD, publicoSugerido) || alias.fallback;
           break;
         }
       }
     }
+
     if (!subespecialidadSugerida) {
       subespecialidadSugerida =
         ESPECIALIDADES_FONOTRACK.find((esp) => txtIANorm.includes(normalizarTexto(esp))) || null;
@@ -499,18 +584,28 @@ REGLAS:
 2. Si consulta por próximas sesiones o citas, usa exactamente [PRÓXIMAS SESIONES AGENDADAS].
 3. Si consulta por disponibilidad u horarios disponibles para agendar/reagendar, usa únicamente [HORARIOS DISPONIBLES CREADOS POR EL FONOAUDIÓLOGO].
 4. Si consulta por observaciones clínicas, evoluciones o tareas para la casa, usa exactamente [HISTORIAL DE OBSERVACIONES CLÍNICAS Y TAREAS ASIGNADAS].
-5. Si busca fonoaudiólogos por comuna/ubicación, público (Infantil o Adultos) o describe síntomas, oriéntalo usando [PROFESIONALES REGISTRADOS EN EL DIRECTORIO DE FONOTRACK] y menciona explícitamente la subespecialidad, comuna y/o público correspondiente.
+5. Si busca fonoaudiólogos por comuna/ubicación, público (Infantil o Adultos) o describe síntomas, oriéntalo usando [PROFESIONALES REGISTRADOS EN EL DIRECTORIO DE FONOTRACK] y menciona explícitamente el nombre exacto de la subespecialidad del [CATÁLOGO DE SUBESPECIALIDADES FONOTRACK] que recomiendes.
+6. Si recomendaste una subespecialidad/servicio del catálogo (porque describió síntomas o pidió una especialidad), termina tu respuesta agregando en una línea final exacta: [[ESPECIALIDAD: Nombre exacto del catálogo]]. Si no recomendaste ninguna subespecialidad específica, termina con: [[ESPECIALIDAD: NINGUNA]].
 
 Consulta del paciente: "${consultaEfectiva}"`;
 
         const result = await model.generateContent(promptConFicha);
-        const respuestaIA = (result.response.text() || '').trim();
-        const filtrosDetectados = esBusquedaDirectorio
-          ? detectarFiltrosDirectorio(consultaEfectiva, respuestaIA, comunasBD, catalogoBD)
+        const respuestaIABruta = (result.response.text() || '').trim();
+        const { respuestaLimpia, especialidadDesdeTag, iaIndicoNinguna } = extraerTagEspecialidadIA(
+          respuestaIABruta,
+          catalogoBD,
+          filtrosIniciales.publico
+        );
+        const debeFiltrarDirectorio = esBusquedaDirectorio || Boolean(especialidadDesdeTag);
+        const filtrosDetectados = debeFiltrarDirectorio
+          ? detectarFiltrosDirectorio(consultaEfectiva, respuestaLimpia, comunasBD, catalogoBD, {
+              especialidadDesdeTag,
+              iaIndicoNinguna
+            })
           : { subespecialidad: null, ubicacion: null, publico: null };
 
         return res.status(200).json({
-          respuesta: respuestaIA || generarRespuestaRespaldoWeb(consultaEfectiva, ctx),
+          respuesta: respuestaLimpia || generarRespuestaRespaldoWeb(consultaEfectiva, ctx),
           subespecialidad: filtrosDetectados.subespecialidad,
           ubicacion: filtrosDetectados.ubicacion,
           publico: filtrosDetectados.publico,
@@ -556,16 +651,25 @@ REGLAS ESTRICTAS:
 2. Bajo ninguna circunstancia entregues un diagnóstico médico.
 3. Sé empático, claro y breve (máximo 3 o 4 líneas).
 4. Si el usuario consulta por una comuna (ej: Providencia) o un público (Infantil / Adultos), menciona qué profesionales del directorio atienden allí o para ese público e invítalo a presionar el botón inferior para ver el directorio filtrado.
-5. Si el usuario describe síntomas o busca una especialidad, menciona explícitamente el nombre exacto del servicio/subespecialidad del catálogo que mejor se ajuste.
+5. Si el usuario describe síntomas o busca una especialidad, menciona explícitamente el nombre exacto del servicio/subespecialidad del [CATÁLOGO DE SUBESPECIALIDADES FONOTRACK] que mejor se ajuste y agrega al final en una línea aparte: [[ESPECIALIDAD: Nombre exacto del catálogo]].
+6. Si el usuario solo pidió buscar por comuna o público sin mencionar síntomas ni una especialidad concreta, agrega al final en una línea aparte: [[ESPECIALIDAD: NINGUNA]].
 
 Consulta del usuario: "${textoUsuario}"`;
 
       const result = await model.generateContent(promptContexto);
-      const respuestaIA = (result.response.text() || '').trim();
-      const filtrosDetectados = detectarFiltrosDirectorio(textoUsuario, respuestaIA, comunasBD, catalogoBD);
+      const respuestaIABruta = (result.response.text() || '').trim();
+      const { respuestaLimpia, especialidadDesdeTag, iaIndicoNinguna } = extraerTagEspecialidadIA(
+        respuestaIABruta,
+        catalogoBD,
+        filtrosIniciales.publico
+      );
+      const filtrosDetectados = detectarFiltrosDirectorio(textoUsuario, respuestaLimpia, comunasBD, catalogoBD, {
+        especialidadDesdeTag,
+        iaIndicoNinguna
+      });
 
       return res.status(200).json({
-        respuesta: `${respuestaIA || generarRespuestaDirectorioRespaldo(filtrosDetectados, fonoaudiologosEnriquecidos)}\n\n🔒 _Recuerda: si también deseas consultar tus próximas sesiones u observaciones clínicas, escribe tu *RUT*._`,
+        respuesta: `${respuestaLimpia || generarRespuestaDirectorioRespaldo(filtrosDetectados, fonoaudiologosEnriquecidos)}\n\n🔒 _Recuerda: si también deseas consultar tus próximas sesiones u observaciones clínicas, escribe tu *RUT*._`,
         subespecialidad: filtrosDetectados.subespecialidad,
         ubicacion: filtrosDetectados.ubicacion,
         publico: filtrosDetectados.publico,

@@ -41,27 +41,40 @@ export default function Payment() {
   const abortControllerRef = useRef(null);
   const pagoCompletadoRef = useRef(false);
   const redirigiendoWebpayRef = useRef(false);
+  const canceladoManualmenteRef = useRef(false);
+  const citaCreadaEnCursoRef = useRef(null);
 
-  const ejecutarAnulacionPorInterrupcion = useCallback(async (idCitaObjetivo) => {
-    const idCandidato = idCitaObjetivo || reservaId || localStorage.getItem('citaPendientePagoId');
+  const ejecutarAnulacionPorInterrupcion = useCallback(async (idCitaObjetivo, opciones = {}) => {
+    const { forzarAnulacion = false, incluirPaquete = false } = opciones;
+    const idCandidato =
+      idCitaObjetivo ||
+      citaCreadaEnCursoRef.current ||
+      reservaId ||
+      localStorage.getItem('citaPendientePagoId');
+
     localStorage.removeItem('citaPendientePagoId');
     localStorage.removeItem('respaldoCitaPago');
     sessionStorage.removeItem('pagoWebpayEnCurso');
 
     const idNumerico = Number(idCandidato);
-    if (!idNumerico || isNaN(idNumerico) || idNumerico <= 0) return;
+    const tieneIdValido = Boolean(idNumerico && !isNaN(idNumerico) && idNumerico > 0);
+    if (!tieneIdValido && !(forzarAnulacion && incluirPaquete && paqueteCita)) return;
 
     try {
       await fetch('http://localhost:3000/api/pagos/anular', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id_cita: idNumerico }),
+        body: JSON.stringify({
+          ...(tieneIdValido ? { id_cita: idNumerico } : {}),
+          ...(forzarAnulacion ? { forzar_anulacion: true } : {}),
+          ...(incluirPaquete && paqueteCita ? { paquete_cita: paqueteCita } : {})
+        }),
         keepalive: true
       });
     } catch (e) {
       // Ignorar errores de red al salir
     }
-  }, [reservaId]);
+  }, [reservaId, paqueteCita]);
 
   // Detectar si el usuario retrocedió antes o durante la redirección a Webpay
   useEffect(() => {
@@ -134,21 +147,21 @@ export default function Payment() {
   }, [reservaId, ejecutarAnulacionPorInterrupcion]);
 
   useEffect(() => {
+    if (pInicial && sInicial) {
+      setCargando(false);
+      return;
+    }
+
     let cancelado = false;
     const controller = new AbortController();
 
     const cargarDatos = async () => {
       try {
-        const [resProf, resServ] = await Promise.all([
-          fetch(`http://localhost:3000/api/fonoaudiologos/${profId}`, { signal: controller.signal }),
-          fetch(`http://localhost:3000/api/servicios?id_fonoaudiologo=${profId}`, { signal: controller.signal })
-        ]);
-
+        const resProf = await fetch(`http://localhost:3000/api/fonoaudiologos/${profId}`, { signal: controller.signal });
         if (cancelado) return;
 
         const dataProf = await resProf.json();
-        const dataServ = await resServ.json();
-        const listaServ = Array.isArray(dataServ) ? dataServ : [];
+        const listaServ = Array.isArray(dataProf?.servicios) ? dataProf.servicios : [];
         const servicioReal = listaServ.find(s => String(s.id_servicios) === String(servId)) || listaServ[0];
 
         if (!cancelado) {
@@ -169,13 +182,17 @@ export default function Payment() {
       cancelado = true;
       controller.abort();
     };
-  }, [profId, servId]);
+  }, [profId, servId, pInicial, sInicial]);
 
   const handleCancelarPagoManual = async () => {
+    canceladoManualmenteRef.current = true;
     abortControllerRef.current?.abort();
     redirigiendoWebpayRef.current = false;
     setProcesando(false);
-    await ejecutarAnulacionPorInterrupcion(reservaId);
+    await ejecutarAnulacionPorInterrupcion(citaCreadaEnCursoRef.current || reservaId, {
+      forzarAnulacion: true,
+      incluirPaquete: true
+    });
     sessionStorage.setItem('avisoPagoAnulado', 'true');
     navigate(`/reserva/${profId}/${servId}`);
   };
@@ -242,6 +259,8 @@ export default function Payment() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (procesando) return;
+    canceladoManualmenteRef.current = false;
+    citaCreadaEnCursoRef.current = null;
     setProcesando(true);
 
     const controller = new AbortController();
@@ -268,21 +287,27 @@ export default function Payment() {
         const urlRetorno = `http://localhost:5173/confirmacion/${profesional.id_fonoaudiologo}/${servicio.id_servicios}`;
         sessionStorage.setItem('pagoWebpayEnCurso', 'true');
 
-        const respuesta = await fetch('http://localhost:3000/api/pagos/iniciar', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            tipo: 'CITA',
-            id_referencia: reservaId || 0,
-            monto: servicio.precio,
-            returnUrl: urlRetorno
-          })
-        });
+        const timeoutId = setTimeout(() => controller.abort(), 15000);
+        let respuesta;
+        try {
+          respuesta = await fetch('http://localhost:3000/api/pagos/iniciar', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              tipo: 'CITA',
+              id_referencia: reservaId || 0,
+              monto: servicio.precio,
+              returnUrl: urlRetorno
+            })
+          });
+        } finally {
+          clearTimeout(timeoutId);
+        }
 
         // Si el usuario retrocedió mientras se iniciaba la transacción, abortamos y anulamos
-        if (!montadoRef.current || controller.signal.aborted) {
-          await ejecutarAnulacionPorInterrupcion(reservaId);
+        if (canceladoManualmenteRef.current || !montadoRef.current || controller.signal.aborted) {
+          await ejecutarAnulacionPorInterrupcion(reservaId, { forzarAnulacion: true });
           return;
         }
 
@@ -291,8 +316,8 @@ export default function Payment() {
           throw new Error("Error al conectar con Transbank");
         }
 
-        if (!montadoRef.current || controller.signal.aborted) {
-          await ejecutarAnulacionPorInterrupcion(reservaId);
+        if (canceladoManualmenteRef.current || !montadoRef.current || controller.signal.aborted) {
+          await ejecutarAnulacionPorInterrupcion(reservaId, { forzarAnulacion: true });
           return;
         }
 
@@ -317,6 +342,7 @@ export default function Payment() {
 
       // 3. Si eligió Pago automático -> Agendamos la cita y marcamos pagado en este momento
       let idCitaFinal = reservaId;
+      let citaRecienCreadaPagada = false;
 
       if (!idCitaFinal && paqueteCita) {
         const resCrear = await fetch('http://localhost:3000/api/citas', {
@@ -331,15 +357,29 @@ export default function Payment() {
         if (!resCrear.ok) throw new Error("Error al crear la cita en MySQL");
         const nuevaCita = await resCrear.json();
         idCitaFinal = nuevaCita.id_citas;
+        citaCreadaEnCursoRef.current = idCitaFinal;
+        citaRecienCreadaPagada = true;
+
+        // Si el usuario presionó Cancelar justo mientras se creaba la cita, la eliminamos de inmediato
+        if (canceladoManualmenteRef.current || !montadoRef.current || controller.signal.aborted) {
+          await ejecutarAnulacionPorInterrupcion(idCitaFinal, { forzarAnulacion: true });
+          return;
+        }
       }
 
-      if (idCitaFinal) {
+      // Solo actualizamos el pago si la cita ya existía previamente (evita duplicar notificaciones y latencia)
+      if (idCitaFinal && !citaRecienCreadaPagada) {
         const respuesta = await fetch(`http://localhost:3000/api/citas/${idCitaFinal}/pago`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal
         });
         if (!respuesta.ok) throw new Error("Error al actualizar el pago de la cita en MySQL");
+      }
+
+      if (canceladoManualmenteRef.current || !montadoRef.current || controller.signal.aborted) {
+        await ejecutarAnulacionPorInterrupcion(idCitaFinal, { forzarAnulacion: true });
+        return;
       }
 
       if (reagendando && idCitaAntigua) {
@@ -369,19 +409,34 @@ export default function Payment() {
       }));
 
       navigate(`/confirmacion/${profesional.id_fonoaudiologo}/${servicio.id_servicios}`, {
-        state: { fecha, hora, contacto, reservaId: idCitaFinal, citaYaCreada: true }
+        state: { fecha, hora, contacto, reservaId: idCitaFinal, p: profesional, s: servicio, citaYaCreada: true }
       });
 
     } catch (error) {
       if (error.name === 'AbortError') {
-        await ejecutarAnulacionPorInterrupcion(reservaId);
+        if (canceladoManualmenteRef.current) {
+          await ejecutarAnulacionPorInterrupcion(citaCreadaEnCursoRef.current || reservaId, {
+            forzarAnulacion: true,
+            incluirPaquete: true
+          });
+          return;
+        }
+        // Timeout al conectar con la pasarela
+        redirigiendoWebpayRef.current = false;
+        sessionStorage.removeItem('pagoWebpayEnCurso');
+        await mostrarAlerta("La conexión con la pasarela de pago tardó demasiado. Inténtalo nuevamente.");
+        await ejecutarAnulacionPorInterrupcion(citaCreadaEnCursoRef.current || reservaId, { forzarAnulacion: true });
+        setProcesando(false);
         return;
       }
       console.error("Error procesando reserva:", error);
       redirigiendoWebpayRef.current = false;
       sessionStorage.removeItem('pagoWebpayEnCurso');
       await mostrarAlerta("Hubo un problema procesando tu pago. El intento de pago fue anulado.");
-      await ejecutarAnulacionPorInterrupcion(reservaId);
+      await ejecutarAnulacionPorInterrupcion(citaCreadaEnCursoRef.current || reservaId, {
+        forzarAnulacion: true,
+        incluirPaquete: true
+      });
       setProcesando(false);
       setPagoAnulado(true);
     }

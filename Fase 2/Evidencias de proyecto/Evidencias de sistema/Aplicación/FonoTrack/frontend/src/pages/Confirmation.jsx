@@ -107,6 +107,7 @@ export default function Confirmation() {
 
             // El pago en Webpay fue autorizado -> ahora sí creamos la cita en MySQL
             let idCitaCreada = reservaId;
+            let citaRecienCreadaPagada = false;
             if (!idCitaCreada && paqueteCita) {
               const resCrear = await fetch('http://localhost:3000/api/citas', {
                 method: 'POST',
@@ -120,14 +121,17 @@ export default function Confirmation() {
               if (resCrear.ok) {
                 const nuevaCita = await resCrear.json();
                 idCitaCreada = nuevaCita.id_citas;
+                citaRecienCreadaPagada = true;
               }
             }
 
             if (idCitaCreada) {
-              await fetch(`http://localhost:3000/api/citas/${idCitaCreada}/pago`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' }
-              }).catch(() => {});
+              if (!citaRecienCreadaPagada) {
+                await fetch(`http://localhost:3000/api/citas/${idCitaCreada}/pago`, {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' }
+                }).catch(() => {});
+              }
 
               sessionStorage.setItem(`citaCreada_${tokenWs}`, String(idCitaCreada));
               setReservaId(idCitaCreada);
@@ -145,14 +149,18 @@ export default function Confirmation() {
 
         localStorage.removeItem('citaPendientePagoId');
 
+        // Si ya tenemos el profesional y el servicio en memoria, mostramos el comprobante al instante
+        if (datosCombinados.p && datosCombinados.s) {
+          setP(datosCombinados.p);
+          setS(datosCombinados.s);
+          setCargando(false);
+          return;
+        }
+
         // Buscamos al profesional y servicio en MySQL para armar el comprobante
-        const [resProf, resServ] = await Promise.all([
-          fetch(`http://localhost:3000/api/fonoaudiologos/${profId}`),
-          fetch(`http://localhost:3000/api/servicios?id_fonoaudiologo=${profId}`)
-        ]);
+        const resProf = await fetch(`http://localhost:3000/api/fonoaudiologos/${profId}`);
         const dataProf = await resProf.json();
-        const dataServ = await resServ.json();
-        const listaServ = Array.isArray(dataServ) ? dataServ : [];
+        const listaServ = Array.isArray(dataProf?.servicios) ? dataProf.servicios : [];
         const servicioReal = listaServ.find(item => String(item.id_servicios) === String(servId)) || listaServ[0];
 
         setP(dataProf);

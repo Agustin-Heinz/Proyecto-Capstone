@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { MapPin, Pencil, Trash, ChevronDown } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { MapPin, Pencil, Trash, Trash2, ChevronDown } from 'lucide-react';
 import { mostrarAlerta, mostrarConfirmacion } from '../utils/dialogoFonoTrack';
 
 export default function PanelPerfil() {
@@ -24,6 +24,7 @@ export default function PanelPerfil() {
   const [guardandoPerfil, setGuardandoPerfil] = useState(false);
   const [mensajePerfil, setMensajePerfil] = useState({ texto: '', tipo: '' });
   const [fotoArchivo, setFotoArchivo] = useState(null);
+  const fileInputRef = useRef(null);
 
   // ESTADOS PARA LA PESTAÑA DE MIS SERVICIOS
   const [catalogoServicios, setCatalogoServicios] = useState([]);
@@ -166,6 +167,8 @@ export default function PanelPerfil() {
         formData.append('foto_archivo', fotoArchivo);
       } else if (perfil.foto_perfil) {
         formData.append('foto_perfil', perfil.foto_perfil);
+      } else {
+        formData.append('eliminar_foto', 'true');
       }
 
       const respuesta = await fetch(`http://localhost:3000/api/fonoaudiologos/${idFonoaudiologo}`, {
@@ -174,6 +177,8 @@ export default function PanelPerfil() {
       });
 
       if (respuesta.ok) {
+        setFotoArchivo(null);
+        if (fileInputRef.current) fileInputRef.current.value = '';
         setMensajePerfil({ texto: '¡Perfil actualizado correctamente!', tipo: 'exito' });
         cargarDatos();
       } else {
@@ -184,6 +189,40 @@ export default function PanelPerfil() {
       setMensajePerfil({ texto: 'Error al guardar los cambios.', tipo: 'error' });
     } finally {
       setGuardandoPerfil(false);
+    }
+  };
+
+  const eliminarFotoPerfil = async () => {
+    if (!perfil.foto_perfil && !fotoArchivo) {
+      setMensajePerfil({ texto: 'No hay ninguna foto seleccionada o guardada para eliminar.', tipo: 'error' });
+      return;
+    }
+
+    const perfilIdStr = localStorage.getItem('perfilId');
+    const idFonoaudiologo = perfilIdStr ? parseInt(perfilIdStr) : 2;
+
+    setFotoArchivo(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+
+    if (perfil.foto_perfil) {
+      try {
+        const respuesta = await fetch(`http://localhost:3000/api/fonoaudiologos/${idFonoaudiologo}/foto`, {
+          method: 'DELETE'
+        });
+        if (respuesta.ok) {
+          setPerfil(prev => ({ ...prev, foto_perfil: '' }));
+          setMensajePerfil({ texto: 'Foto de perfil eliminada correctamente.', tipo: 'exito' });
+        } else {
+          setMensajePerfil({ texto: 'No se pudo eliminar la foto en el servidor.', tipo: 'error' });
+        }
+      } catch (error) {
+        console.error('Error al eliminar foto:', error);
+        setMensajePerfil({ texto: 'Error de conexión al eliminar la foto.', tipo: 'error' });
+      }
+    } else {
+      setMensajePerfil({ texto: 'Archivo de foto descartado.', tipo: 'exito' });
     }
   };
 
@@ -346,16 +385,31 @@ export default function PanelPerfil() {
   };
 
   const handleGuardarHorario = async (id_servicio, horarioData, idEditando) => {
-    const duplicado = disponibilidad.some(d =>
-      d.id_servicio === id_servicio &&
-      d.dia === horarioData.dia &&
-      d.inicio === horarioData.inicio &&
-      d.fin === horarioData.fin &&
-      d.id !== idEditando
-    );
+    const horaAMinutos = (hhmm) => {
+      const [h, m] = String(hhmm || '').split(':').map(Number);
+      if (isNaN(h) || isNaN(m)) return null;
+      return (h * 60) + m;
+    };
 
-    if (duplicado) {
-      await mostrarAlerta(`Ya tienes el bloque de ${horarioData.inicio} a ${horarioData.fin} asignado para este mismo servicio el día ${horarioData.dia}.`);
+    const nuevoInicioMin = horaAMinutos(horarioData.inicio);
+    const nuevoFinMin = horaAMinutos(horarioData.fin);
+
+    const choque = disponibilidad.find(d => {
+      if (d.id === idEditando || d.dia !== horarioData.dia) return false;
+      const dInicioMin = horaAMinutos(d.inicio);
+      const dFinMin = horaAMinutos(d.fin);
+      if (dInicioMin === null || dFinMin === null || nuevoInicioMin === null || nuevoFinMin === null) return false;
+      return nuevoInicioMin < dFinMin && nuevoFinMin > dInicioMin;
+    });
+
+    if (choque) {
+      const servicioConflicto = servicios.find(s => s.id === choque.id_servicio);
+      const nombreServ = servicioConflicto ? servicioConflicto.nombre : 'otro servicio';
+      if (choque.id_servicio === id_servicio) {
+        await mostrarAlerta(`Ya tienes un bloque de ${choque.inicio} a ${choque.fin} que choca con este horario en "${nombreServ}" el día ${horarioData.dia}.`);
+      } else {
+        await mostrarAlerta(`Choque de horario: ya tienes asignado de ${choque.inicio} a ${choque.fin} el día ${horarioData.dia} en el servicio "${nombreServ}".`);
+      }
       return;
     }
 
@@ -388,7 +442,8 @@ export default function PanelPerfil() {
         await mostrarAlerta(idEditando ? "Horario actualizado con éxito." : "Horario añadido al servicio con éxito.");
         cargarDatos();
       } else {
-        await mostrarAlerta(`Error al guardar el horario.`);
+        const errData = await respuesta.json().catch(() => ({}));
+        await mostrarAlerta(errData.mensaje || `Error al guardar el horario.`);
       }
     } catch (error) {
       await mostrarAlerta("Error de red.");
@@ -561,11 +616,34 @@ export default function PanelPerfil() {
                   <img src={perfil.foto_perfil} alt="Actual" style={{ width: '45px', height: '45px', borderRadius: '50%', objectFit: 'cover', border: '1px solid #cbd5e1' }} />
                 )}
                 <input
+                  ref={fileInputRef}
                   type="file"
                   accept="image/png, image/jpeg, image/jpg"
                   onChange={e => setFotoArchivo(e.target.files[0])}
                   style={{ ...inputStyle, padding: '9px 14px', cursor: 'pointer', flex: 1, minWidth: '200px' }}
                 />
+                <button
+                  type="button"
+                  onClick={eliminarFotoPerfil}
+                  title="Eliminar foto de perfil"
+                  aria-label="Eliminar foto de perfil"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: '44px',
+                    height: '44px',
+                    borderRadius: '8px',
+                    border: '1px solid #fecaca',
+                    backgroundColor: '#fef2f2',
+                    color: '#dc2626',
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                    transition: 'all 0.2s ease'
+                  }}
+                >
+                  <Trash2 size={20} />
+                </button>
               </div>
             </div>
 

@@ -217,21 +217,60 @@ router.get('/estado/:id_fonoaudiologo', async (req, res) => {
 // Anular pago y eliminar reserva temporal cuando el usuario interrumpe el flujo antes o durante Webpay
 router.post('/anular', async (req, res) => {
   try {
-    const { id_cita } = req.body || {};
+    const { id_cita, forzar_anulacion, paquete_cita } = req.body || {};
     const idCitaNum = parseInt(id_cita, 10);
 
-    if (!idCitaNum || isNaN(idCitaNum)) {
-      return res.status(200).json({ exito: true, mensaje: "Sin cita temporal asociada" });
-    }
-
-    const citaExistente = await prisma.citas.findUnique({
-      where: { id_citas: idCitaNum }
-    });
-
-    if (citaExistente && citaExistente.estado_pago !== 'Pagado') {
-      await prisma.citas.delete({
+    if (idCitaNum && !isNaN(idCitaNum) && idCitaNum > 0) {
+      const citaExistente = await prisma.citas.findUnique({
         where: { id_citas: idCitaNum }
       });
+
+      if (citaExistente && (forzar_anulacion === true || citaExistente.estado_pago !== 'Pagado')) {
+        await prisma.citas.delete({
+          where: { id_citas: idCitaNum }
+        });
+      }
+
+      return res.status(200).json({
+        exito: true,
+        mensaje: "El pago fue interrumpido y la reserva temporal ha sido anulada."
+      });
+    }
+
+    // Respaldo: si se canceló mientras POST /api/citas aún estaba en vuelo y no teníamos id_cita,
+    // buscamos y eliminamos la cita recién creada para ese mismo paciente, fonoaudiólogo, fecha y hora.
+    if (forzar_anulacion === true && paquete_cita && paquete_cita.id_fonoaudiologo && paquete_cita.fecha && paquete_cita.hora_inicio) {
+      const soloFecha = String(paquete_cita.fecha).split('T')[0];
+      const matchHora = String(paquete_cita.hora_inicio).match(/\d{2}:\d{2}/);
+      const horaLimpia = matchHora ? matchHora[0] : null;
+
+      if (horaLimpia) {
+        const inicioDia = new Date(`${soloFecha}T00:00:00.000Z`);
+        const finDia = new Date(`${soloFecha}T23:59:59.999Z`);
+        const whereBusqueda = {
+          id_fonoaudiologo: Number(paquete_cita.id_fonoaudiologo),
+          fecha: { gte: inicioDia, lte: finDia },
+          ...(paquete_cita.id_paciente ? { id_paciente: Number(paquete_cita.id_paciente) } : {})
+        };
+
+        const candidatas = await prisma.citas.findMany({
+          where: whereBusqueda,
+          orderBy: { id_citas: 'desc' }
+        });
+
+        const citaCoincidente = candidatas.find((c) => {
+          if (!c.hora_inicio) return false;
+          const iso = c.hora_inicio instanceof Date ? c.hora_inicio.toISOString() : String(c.hora_inicio);
+          const m = iso.match(/(\d{2}:\d{2})/);
+          return m && m[1] === horaLimpia;
+        });
+
+        if (citaCoincidente) {
+          await prisma.citas.delete({
+            where: { id_citas: citaCoincidente.id_citas }
+          });
+        }
+      }
     }
 
     return res.status(200).json({

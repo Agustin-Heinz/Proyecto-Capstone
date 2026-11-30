@@ -6,7 +6,7 @@ export default function PanelReportes() {
   const [filtroTiempoServicios, setFiltroTiempoServicios] = useState('mensual');
   const [cargando, setCargando] = useState(true);
   const [errorCarga, setErrorCarga] = useState('');
-  
+
   const [metricas, setMetricas] = useState({
     asistenciaPromedio: "0%",
     servicioTopNombre: "Sin datos",
@@ -37,12 +37,12 @@ export default function PanelReportes() {
           console.warn("🔒 Acceso denegado: No se detectó una sesión activa.");
           setErrorCarga('No se detectó una sesión profesional activa.');
           setCargando(false);
-          return; 
+          return;
         }
 
         // Le enviamos el ID en la URL para que el sistema sepa de quien se trata
         const respuesta = await fetch(`http://localhost:3000/api/estadisticas?id_fonoaudiologo=${idProfesionalLogueado}`);
-        
+
         if (respuesta.ok) {
           const datosReales = await respuesta.json();
           setMetricas(prev => ({
@@ -70,13 +70,13 @@ export default function PanelReportes() {
         setCargando(false);
       }
     };
-    
+
     cargarMétricasBI();
   }, []);
 
   const datosGraficoBarras = metricas?.datosPorTiempo?.[filtroTiempoAsistencia] || [];
   const hayDatosBarras = datosGraficoBarras.some(d => (d.asistencias || 0) > 0 || (d.inasistencias || 0) > 0);
-  
+
   // Extraemos la lista de servicios del periodo exacto que seleccionó el usuario
   const topServicios = metricas?.distribucionServicios?.[filtroTiempoServicios] || [];
   const totalTopServicios = topServicios.length > 0 && topServicios[0].totalPeriodo
@@ -88,13 +88,13 @@ export default function PanelReportes() {
   const nombreServicioTop = cargando ? "Cargando..." : (servicioGanador ? servicioGanador.nombre : "Sin datos");
   const porcentajeServicioTop = servicioGanador
     ? (typeof servicioGanador.porcentaje === 'number'
-        ? servicioGanador.porcentaje
-        : (totalTopServicios > 0 ? Math.round((servicioGanador.cantidad / totalTopServicios) * 100) : 0))
+      ? servicioGanador.porcentaje
+      : (totalTopServicios > 0 ? Math.round((servicioGanador.cantidad / totalTopServicios) * 100) : 0))
     : 0;
 
   return (
     <div style={{ maxWidth: '1200px', margin: '0 auto', padding: '20px' }}>
-      
+
       {/* CABECERA PRIVADA */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '30px' }}>
         <div>
@@ -115,7 +115,7 @@ export default function PanelReportes() {
           <div style={{ color: '#0f172a', fontSize: '36px', fontWeight: '800', letterSpacing: '-1px' }}>{metricas.asistenciaPromedio}</div>
           <div style={{ fontSize: '13px', color: '#10b981', fontWeight: '600', marginTop: '4px' }}>Basado en citas evaluadas</div>
         </div>
-        
+
         {/* Dashboards dinamicos */}
         <div style={cardStyle}>
           <div style={{ color: '#64748b', fontSize: '14px', fontWeight: '600', marginBottom: '10px' }}>
@@ -137,7 +137,7 @@ export default function PanelReportes() {
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '20px' }}>
-        
+
         {/* GRÁFICO DE BARRAS */}
         <div style={cardStyle}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '20px', flexWrap: 'wrap', gap: '10px' }}>
@@ -193,14 +193,14 @@ export default function PanelReportes() {
               <div style={{ fontSize: '11px', fontWeight: '700', color: '#2563eb', letterSpacing: '1px', textTransform: 'uppercase' }}>Demanda e Ingresos</div>
               <h2 style={{ margin: '4px 0 0 0', fontSize: '20px', color: '#0f172a' }}>Servicios más solicitados</h2>
             </div>
-            
+
             <div style={{ display: 'flex', gap: '8px', backgroundColor: '#f1f5f9', padding: '4px', borderRadius: '8px' }}>
               <button onClick={() => setFiltroTiempoServicios('semanal')} style={botonFiltroStyle(filtroTiempoServicios === 'semanal')}>Semana</button>
               <button onClick={() => setFiltroTiempoServicios('mensual')} style={botonFiltroStyle(filtroTiempoServicios === 'mensual')}>Mes</button>
               <button onClick={() => setFiltroTiempoServicios('anual')} style={botonFiltroStyle(filtroTiempoServicios === 'anual')}>Año</button>
             </div>
           </div>
-          
+
           <div style={{ display: 'flex', alignItems: 'center', gap: '20px', flexWrap: 'wrap', justifyContent: 'center' }}>
             <div style={{ width: '220px', height: '220px' }}>
               <ResponsiveContainer>
@@ -243,11 +243,11 @@ export default function PanelReportes() {
                     : (totalTopServicios > 0 ? Math.round((servicio.cantidad / totalTopServicios) * 100) : 0);
 
                   return (
-                    <LeyendaItem 
-                      key={index} 
-                      color={coloresAnillo[index % coloresAnillo.length]} 
-                      servicio={servicio.nombre} 
-                      monto={`${porcentaje}%`} 
+                    <LeyendaItem
+                      key={index}
+                      color={coloresAnillo[index % coloresAnillo.length]}
+                      servicio={servicio.nombre}
+                      monto={`${porcentaje}%`}
                     />
                   );
                 })

@@ -25,8 +25,26 @@ function guardarExtraPacientes(datos) {
   }
 }
 
+function normalizarPlanesTerapia(extra = {}) {
+  const planes = {};
+  if (extra.planesTerapia && typeof extra.planesTerapia === 'object') {
+    Object.entries(extra.planesTerapia).forEach(([k, v]) => {
+      if (v && typeof v === 'object') planes[String(k)] = v;
+    });
+  }
+  if (extra.planTerapia && typeof extra.planTerapia === 'object') {
+    const fonoKey = String(extra.planTerapia.id_fonoaudiologo || extra.id_fonoaudiologo || 'default');
+    if (!planes[fonoKey]) {
+      planes[fonoKey] = extra.planTerapia;
+    }
+  }
+  return planes;
+}
+
 function enriquecerPaciente(paciente, emailUsuario, mapaExtra) {
   const extra = mapaExtra[String(paciente.id_paciente)] || {};
+  const planesTerapia = normalizarPlanesTerapia(extra);
+  const listaPlanes = Object.values(planesTerapia);
   return {
     ...paciente,
     email: emailUsuario || extra.email || null,
@@ -35,7 +53,10 @@ function enriquecerPaciente(paciente, emailUsuario, mapaExtra) {
     emergencia: extra.emergencia || paciente.nombre_tutor || 'Sin contacto',
     notas: extra.notas || 'Sin observaciones clínicas.',
     id_fonoaudiologo: extra.id_fonoaudiologo || null,
-    estadoPago: extra.estadoPago || 'Al día'
+    estadoPago: extra.estadoPago || 'Al día',
+    planTerapia: extra.planTerapia || listaPlanes[0] || null,
+    planesTerapia,
+    tareasCompletadas: extra.tareasCompletadas || {}
   };
 }
 
@@ -148,16 +169,18 @@ router.post('/', async (req, res) => {
 
 router.get('/', async (req, res) => {
   try {
-    const todosLosPacientes = await prisma.pacientes.findMany();
-    const todosUsuarios = await prisma.usuarios.findMany({
-      select: { id_usuario: true, email: true }
-    });
+    const [todosLosPacientes, todosUsuarios] = await Promise.all([
+      prisma.pacientes.findMany(),
+      prisma.usuarios.findMany({
+        select: { id_usuario: true, email: true }
+      })
+    ]);
     const mapaExtra = leerExtraPacientes();
+    const mapaUsuarios = new Map(todosUsuarios.map(u => [u.id_usuario, u.email]));
 
-    const pacientesConCorreo = todosLosPacientes.map(p => {
-      const usuario = todosUsuarios.find(u => u.id_usuario === p.id_usuario);
-      return enriquecerPaciente(p, usuario ? usuario.email : null, mapaExtra);
-    });
+    const pacientesConCorreo = todosLosPacientes.map(p =>
+      enriquecerPaciente(p, mapaUsuarios.get(p.id_usuario) || null, mapaExtra)
+    );
 
     res.status(200).json(pacientesConCorreo);
   } catch (error) {
@@ -247,6 +270,121 @@ router.put('/:id', async (req, res) => {
   } catch (error) {
     console.error("Error al actualizar paciente:", error);
     res.status(500).json({ mensaje: "Error al actualizar", detalle: error.message });
+  }
+});
+
+// Actualizar o crear el plan terapéutico de seguimiento de un paciente (sin alterar esquema SQL)
+router.put('/:id/terapia', async (req, res) => {
+  try {
+    const idBuscado = parseInt(req.params.id, 10);
+    if (!idBuscado || isNaN(idBuscado)) {
+      return res.status(400).json({ mensaje: 'ID de paciente inválido' });
+    }
+
+    const {
+      estado,
+      objetivo,
+      totalSesiones,
+      frecuencia,
+      proximaRecomendacion,
+      id_fonoaudiologo,
+      id_servicio
+    } = req.body || {};
+
+    const estadosValidos = ['En evaluación', 'En curso', 'Pausado', 'Alta clínica', 'Atención puntual'];
+    const estadoFinal = estadosValidos.includes(estado) ? estado : 'En curso';
+    const totalNum = parseInt(totalSesiones, 10);
+    const totalFinal = !isNaN(totalNum) && totalNum >= 1 && totalNum <= 100 ? totalNum : 8;
+
+    const mapaExtra = leerExtraPacientes();
+    const idKey = String(idBuscado);
+    const extraPrevio = mapaExtra[idKey] || {};
+    const planesPrevios = normalizarPlanesTerapia(extraPrevio);
+    const fonoIdFinal = id_fonoaudiologo
+      ? Number(id_fonoaudiologo)
+      : (extraPrevio.planTerapia?.id_fonoaudiologo || extraPrevio.id_fonoaudiologo || null);
+    const claveFono = String(fonoIdFinal || 'default');
+
+    // Si el especialista marca "Atención puntual", removemos el plan de seguimiento continuo para este especialista
+    if (estadoFinal === 'Atención puntual') {
+      const nuevosPlanesTerapia = { ...planesPrevios };
+      delete nuevosPlanesTerapia[claveFono];
+      const listaRestante = Object.values(nuevosPlanesTerapia);
+
+      mapaExtra[idKey] = {
+        ...extraPrevio,
+        planTerapia: listaRestante[0] || null,
+        planesTerapia: nuevosPlanesTerapia
+      };
+      guardarExtraPacientes(mapaExtra);
+
+      return res.status(200).json({ exito: true, planTerapia: null, planesTerapia: nuevosPlanesTerapia });
+    }
+
+    const planPrevio = planesPrevios[claveFono] || {};
+
+    const nuevoPlan = {
+      estado: estadoFinal,
+      objetivo: String(objetivo || '').trim(),
+      totalSesiones: totalFinal,
+      frecuencia: String(frecuencia || '1 vez por semana').trim(),
+      proximaRecomendacion: String(proximaRecomendacion || '').trim(),
+      id_fonoaudiologo: fonoIdFinal,
+      id_servicio: id_servicio ? Number(id_servicio) : (planPrevio.id_servicio || null),
+      actualizadoEn: new Date().toISOString()
+    };
+
+    const nuevosPlanesTerapia = {
+      ...planesPrevios,
+      [claveFono]: nuevoPlan
+    };
+
+    mapaExtra[idKey] = {
+      ...extraPrevio,
+      planTerapia: nuevoPlan,
+      planesTerapia: nuevosPlanesTerapia
+    };
+    guardarExtraPacientes(mapaExtra);
+
+    res.status(200).json({ exito: true, planTerapia: nuevoPlan, planesTerapia: nuevosPlanesTerapia });
+  } catch (error) {
+    console.error('Error al guardar plan terapéutico:', error);
+    res.status(500).json({ mensaje: 'Error al guardar el plan terapéutico', detalle: error.message });
+  }
+});
+
+// Marcar o desmarcar tareas para el hogar como realizadas por el paciente
+router.put('/:id/tareas-hogar', async (req, res) => {
+  try {
+    const idBuscado = parseInt(req.params.id, 10);
+    const { id_ficha, completada } = req.body || {};
+    if (!idBuscado || isNaN(idBuscado) || !id_ficha) {
+      return res.status(400).json({ mensaje: 'Datos inválidos para actualizar tarea' });
+    }
+
+    const mapaExtra = leerExtraPacientes();
+    const idKey = String(idBuscado);
+    const extraPrevio = mapaExtra[idKey] || {};
+    const tareasPrevias = extraPrevio.tareasCompletadas || {};
+
+    const nuevasTareas = {
+      ...tareasPrevias,
+      [String(id_ficha)]: {
+        completada: Boolean(completada),
+        fecha: new Date().toISOString()
+      }
+    };
+
+    mapaExtra[idKey] = {
+      ...extraPrevio,
+      tareasCompletadas: nuevasTareas
+    };
+    guardarExtraPacientes(mapaExtra);
+
+    res.status(200).json({ exito: true, tareasCompletadas: nuevasTareas });
+  } catch (error) {
+    console.error('Error al actualizar estado de tarea del hogar:', error);
+    res.status(500).json({ mensaje: 'Error al actualizar tarea', detalle: error.message });
   }
 });
 

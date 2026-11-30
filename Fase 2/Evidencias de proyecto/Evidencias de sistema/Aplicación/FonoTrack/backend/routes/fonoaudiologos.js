@@ -71,26 +71,66 @@ async function corregirRutLegacySiCorresponde(prof) {
 
 router.get('/', async (req, res) => {
   try {
-    const listaProfesionales = await prisma.fonoaudiologos.findMany({
-      include: {
-        ubicacion: true
-      }
-    });
+    const incluirDisponibilidad = req.query.incluir_disponibilidad === 'true';
 
-    await Promise.all(listaProfesionales.map(p => corregirRutLegacySiCorresponde(p)));
-    const todosServicios = await prisma.servicios.findMany();
-    const todaDisponibilidad = await prisma.disponibilidad.findMany();
-    const todosUsuarios = await prisma.usuarios.findMany({
-      select: { id_usuario: true, email: true }
-    });
+    const [listaProfesionales, todosServicios, todosUsuarios, todasResenas, todaDisponibilidad] = await Promise.all([
+      prisma.fonoaudiologos.findMany({
+        include: {
+          ubicacion: true
+        }
+      }),
+      prisma.servicios.findMany(),
+      prisma.usuarios.findMany({
+        select: { id_usuario: true, email: true }
+      }),
+      prisma.resenas.findMany({
+        select: { id_fonoaudiologo: true, calificacion: true }
+      }),
+      incluirDisponibilidad ? prisma.disponibilidad.findMany() : Promise.resolve([])
+    ]);
+
+    const pendientesCorreccion = listaProfesionales.filter(
+      p => (p.rut && String(p.rut).startsWith('PD-')) || !p.id_ubicacion
+    );
+    if (pendientesCorreccion.length > 0) {
+      await Promise.all(pendientesCorreccion.map(p => corregirRutLegacySiCorresponde(p)));
+    }
+
+    const mapaUsuarios = new Map(todosUsuarios.map(u => [u.id_usuario, u.email]));
+    const mapaServicios = new Map();
+    for (const s of todosServicios) {
+      if (!mapaServicios.has(s.id_fonoaudiologo)) mapaServicios.set(s.id_fonoaudiologo, []);
+      mapaServicios.get(s.id_fonoaudiologo).push(s);
+    }
+
+    const mapaResenas = new Map();
+    for (const r of todasResenas) {
+      const actual = mapaResenas.get(r.id_fonoaudiologo) || { suma: 0, cantidad: 0 };
+      actual.suma += Number(r.calificacion) || 0;
+      actual.cantidad += 1;
+      mapaResenas.set(r.id_fonoaudiologo, actual);
+    }
+
+    const mapaDisponibilidad = new Map();
+    if (incluirDisponibilidad) {
+      for (const d of todaDisponibilidad) {
+        if (!mapaDisponibilidad.has(d.id_fonoaudiologo)) mapaDisponibilidad.set(d.id_fonoaudiologo, []);
+        mapaDisponibilidad.get(d.id_fonoaudiologo).push(d);
+      }
+    }
 
     const directorioCompleto = listaProfesionales.map(prof => {
-      const usuario = todosUsuarios.find(u => u.id_usuario === prof.id_usuario);
+      const statsResenas = mapaResenas.get(prof.id_fonoaudiologo);
+      const cantidadResenas = statsResenas ? statsResenas.cantidad : 0;
+      const ratingPromedio = cantidadResenas > 0 ? statsResenas.suma / cantidadResenas : 5.0;
+
       return {
-        ...prof, // <-- Mantiene nombre_completo, telefono, subespecialidad, etc.
-        email: usuario ? usuario.email : null,
-        servicios: todosServicios.filter(s => s.id_fonoaudiologo === prof.id_fonoaudiologo),
-        disponibilidad: todaDisponibilidad.filter(d => d.id_fonoaudiologo === prof.id_fonoaudiologo)
+        ...prof,
+        email: mapaUsuarios.get(prof.id_usuario) || null,
+        servicios: mapaServicios.get(prof.id_fonoaudiologo) || [],
+        rating: ratingPromedio,
+        cantidad_resenas: cantidadResenas,
+        ...(incluirDisponibilidad ? { disponibilidad: mapaDisponibilidad.get(prof.id_fonoaudiologo) || [] } : {})
       };
     });
 
@@ -103,17 +143,39 @@ router.get('/', async (req, res) => {
 router.get('/:id', async (req, res) => {
   try {
     const idFono = parseInt(req.params.id);
-    const perfil = await prisma.fonoaudiologos.findUnique({
-      where: { id_fonoaudiologo: idFono }
-    });
+    if (!idFono || isNaN(idFono)) {
+      return res.status(400).json({ error: "ID de profesional inválido" });
+    }
+
+    const [perfil, servicios] = await Promise.all([
+      prisma.fonoaudiologos.findUnique({
+        where: { id_fonoaudiologo: idFono },
+        include: { ubicacion: true }
+      }),
+      prisma.servicios.findMany({
+        where: { id_fonoaudiologo: idFono }
+      })
+    ]);
 
     if (!perfil) {
       return res.status(404).json({ error: "Profesional no encontrado" });
     }
 
-    await corregirRutLegacySiCorresponde(perfil);
+    const [usuario] = await Promise.all([
+      perfil.id_usuario
+        ? prisma.usuarios.findUnique({
+            where: { id_usuario: perfil.id_usuario },
+            select: { email: true }
+          })
+        : Promise.resolve(null),
+      corregirRutLegacySiCorresponde(perfil)
+    ]);
 
-    res.status(200).json(perfil);
+    res.status(200).json({
+      ...perfil,
+      email: usuario?.email || null,
+      servicios
+    });
   } catch (error) {
     res.status(500).json({ error: "Error al cargar el perfil individual", detalle: error.message });
   }

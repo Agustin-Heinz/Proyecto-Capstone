@@ -47,15 +47,16 @@ router.get('/rut/:rut', async (req, res) => {
       return res.status(404).json({ mensaje: "No hay citas programadas." });
     }
 
-    // Buscamos los datos del fonoaudiólogo y del servicio
-    const fonoaudiologo = await prisma.fonoaudiologos.findUnique({
-      where: { id_fonoaudiologo: proximaCita.id_fonoaudiologo },
-      include: { ubicacion: true }
-    });
-
-    const servicio = await prisma.servicios.findUnique({
-      where: { id_servicios: proximaCita.id_servicio }
-    });
+    // Buscamos los datos del fonoaudiólogo y del servicio en paralelo
+    const [fonoaudiologo, servicio] = await Promise.all([
+      prisma.fonoaudiologos.findUnique({
+        where: { id_fonoaudiologo: proximaCita.id_fonoaudiologo },
+        include: { ubicacion: true }
+      }),
+      prisma.servicios.findUnique({
+        where: { id_servicios: proximaCita.id_servicio }
+      })
+    ]);
 
     // Se mandan los datos correspondientes al frontend de React
     res.status(200).json({
@@ -311,9 +312,12 @@ router.post('/', async (req, res) => {
       }
     });
 
-    // Solo enviamos confirmación inmediata si NO está esperando el pago online en la pasarela
+    // Solo enviamos confirmación si NO está esperando el pago online en la pasarela.
+    // Se ejecuta en segundo plano para no bloquear ni congelar la respuesta del pago/reserva.
     if (!pendiente_pago_online) {
-      await enviarNotificacionesCita(nuevaCita, email, telefono);
+      enviarNotificacionesCita(nuevaCita, email, telefono).catch((err) => {
+        console.error("Error en envío asíncrono de notificaciones:", err);
+      });
     }
 
     res.status(201).json(nuevaCita);
@@ -366,10 +370,11 @@ router.put('/:id', async (req, res) => {
 // GET CITAS
 router.get('/', async (req, res) => {
   try {
-    const { id_fonoaudiologo, incluir_anuladas } = req.query;
+    const { id_fonoaudiologo, id_paciente, incluir_anuladas } = req.query;
     const condicion = {
       where: {
         ...(id_fonoaudiologo ? { id_fonoaudiologo: parseInt(id_fonoaudiologo) } : {}),
+        ...(id_paciente ? { id_paciente: parseInt(id_paciente) } : {}),
         AND: [
           {
             OR: [
@@ -391,20 +396,20 @@ router.get('/', async (req, res) => {
       }
     };
 
-    const historialCitas = await prisma.citas.findMany(condicion);
-    const listaPacientes = await prisma.pacientes.findMany();
-    const listaServicios = await prisma.servicios.findMany();
+    const [historialCitas, listaPacientes, listaServicios] = await Promise.all([
+      prisma.citas.findMany(condicion),
+      prisma.pacientes.findMany({ select: { id_paciente: true, nombre_completo: true } }),
+      prisma.servicios.findMany({ select: { id_servicios: true, nombre_servicio: true } })
+    ]);
 
-    const citasCompletas = historialCitas.map(cita => {
-      const paciente = listaPacientes.find(p => p.id_paciente === cita.id_paciente);
-      const servicio = listaServicios.find(s => s.id_servicios === cita.id_servicio);
+    const mapaPacientes = new Map(listaPacientes.map(p => [p.id_paciente, p.nombre_completo]));
+    const mapaServicios = new Map(listaServicios.map(s => [s.id_servicios, s.nombre_servicio]));
 
-      return {
-        ...cita,
-        nombre_paciente: paciente ? paciente.nombre_completo : `Paciente #${cita.id_paciente}`,
-        nombre_servicio: servicio ? servicio.nombre_servicio : `Servicio #${cita.id_servicio}`
-      };
-    });
+    const citasCompletas = historialCitas.map(cita => ({
+      ...cita,
+      nombre_paciente: mapaPacientes.get(cita.id_paciente) || `Paciente #${cita.id_paciente}`,
+      nombre_servicio: mapaServicios.get(cita.id_servicio) || `Servicio #${cita.id_servicio}`
+    }));
 
     res.status(200).json(citasCompletas);
   } catch (error) {
@@ -419,7 +424,10 @@ router.put('/:id/pago', async (req, res) => {
       where: { id_citas: idCita },
       data: { estado_pago: 'Pagado' }
     });
-    await enviarNotificacionesCita(citaActualizada);
+    // Enviar correo y WhatsApp en segundo plano para responder de inmediato al usuario
+    enviarNotificacionesCita(citaActualizada).catch((err) => {
+      console.error("Error en envío asíncrono de notificaciones al pagar:", err);
+    });
     res.status(200).json(citaActualizada);
   } catch (error) {
     res.status(500).json({ mensaje: "Error al actualizar pago", detalle: error.message });

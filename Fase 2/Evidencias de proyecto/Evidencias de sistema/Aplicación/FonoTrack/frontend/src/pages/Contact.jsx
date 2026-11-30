@@ -46,16 +46,17 @@ export default function Contact() {
   // CARGAMOS LOS DATOSDEL PROFESIONAL Y SERVICIO
 
   useEffect(() => {
+    if (location.state?.p && location.state?.s) {
+      setCargandoInfo(false);
+      return;
+    }
+
     const cargarDatos = async () => {
       try {
-        const resFonos = await fetch('http://localhost:3000/api/fonoaudiologos');
-        const fonos = await resFonos.json();
-        
-        const resServs = await fetch(`http://localhost:3000/api/servicios?id_fonoaudiologo=${profId}`);
-        const servs = await resServs.json();
-
-        const fonoReal = fonos.find(f => f.id_fonoaudiologo === parseInt(profId));
-        const servReal = servs.find(srv => srv.id_servicios === parseInt(servId));
+        const resFono = await fetch(`http://localhost:3000/api/fonoaudiologos/${profId}`);
+        const fonoReal = resFono.ok ? await resFono.json() : null;
+        const servs = Array.isArray(fonoReal?.servicios) ? fonoReal.servicios : [];
+        const servReal = servs.find(srv => srv.id_servicios === parseInt(servId)) || servs[0] || null;
 
         setP(fonoReal);
         setS(servReal);
@@ -66,7 +67,7 @@ export default function Contact() {
       }
     };
     if (profId && servId) cargarDatos();
-  }, [profId, servId]);
+  }, [profId, servId, location.state]);
 
   // Pantallas de espera
   if (cargandoInfo) return <div style={{padding: '100px', textAlign: 'center'}}>Cargando resumen de tu cita...</div>;

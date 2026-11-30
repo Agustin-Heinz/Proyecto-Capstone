@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useId } from 'react';
-import { UserRound, UserRoundGroup, FileDown, Pencil, Check, X, Plus } from 'lucide-react';
+import { UserRound, UserRoundGroup, FileDown, Pencil, Check, X, Plus, Activity, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import {
   exportarFichaClinicaPDF,
   exportarPautaSesionPDF
@@ -55,6 +55,17 @@ export default function PanelPacientes() {
   const [evoReenviarWsp, setEvoReenviarWsp] = useState(false);
   const [guardandoEdicionEvo, setGuardandoEdicionEvo] = useState(false);
 
+  // Plan terapéutico y seguimiento de continuidad
+  const [editandoPlanTerapia, setEditandoPlanTerapia] = useState(false);
+  const [guardandoPlanTerapia, setGuardandoPlanTerapia] = useState(false);
+  const [planTerapiaForm, setPlanTerapiaForm] = useState({
+    estado: 'En curso',
+    objetivo: '',
+    totalSesiones: 8,
+    frecuencia: '1 vez por semana',
+    proximaRecomendacion: ''
+  });
+
   const obtenerIdFonoaudiologo = () => {
     const perfilIdParsed = parseInt(localStorage.getItem('perfilId'));
     return !isNaN(perfilIdParsed) && perfilIdParsed > 0 ? perfilIdParsed : 2;
@@ -64,12 +75,18 @@ export default function PanelPacientes() {
     const citasDelPaciente = citasFonoaudiologo.filter(c => c.id_paciente === p.id_paciente);
     let ultimaSesionTexto = 'Primera evaluación';
     let idUltimaCita = null;
+    let idUltimoServicio = null;
+    let sesionesCompletadas = 0;
+    let tieneProximaCita = false;
 
     if (citasDelPaciente.length > 0) {
       const citasOrdenadas = [...citasDelPaciente].sort((a, b) => new Date(a.fecha) - new Date(b.fecha));
       const citaPendiente = citasOrdenadas.find(c => !['Anulada', 'Asistió', 'Faltó'].includes(c.estado_asistencia || ''));
       const ultimaCita = citaPendiente || citasOrdenadas[citasOrdenadas.length - 1];
       idUltimaCita = ultimaCita.id_citas;
+      idUltimoServicio = ultimaCita.id_servicio || null;
+      sesionesCompletadas = citasDelPaciente.filter(c => c.estado_asistencia === 'Asistió').length;
+      tieneProximaCita = Boolean(citaPendiente);
 
       const fechaLimpia = String(ultimaCita.fecha).split('T')[0];
       const [year, month, day] = fechaLimpia.split('-');
@@ -83,9 +100,21 @@ export default function PanelPacientes() {
       ultimaSesionTexto = `${day}/${month}/${year}${horaLimpia}${etiquetaEstado}`;
     }
 
+    const idFonoActual = obtenerIdFonoaudiologo();
+    const planDelFono =
+      p.planesTerapia?.[String(idFonoActual)] ||
+      (p.planTerapia && (!p.planTerapia.id_fonoaudiologo || Number(p.planTerapia.id_fonoaudiologo) === idFonoActual)
+        ? p.planTerapia
+        : null);
+
     return {
       id: p.id_paciente,
       idUltimaCita,
+      idUltimoServicio,
+      sesionesCompletadas,
+      tieneProximaCita,
+      planTerapia: planDelFono,
+      tareasCompletadas: p.tareasCompletadas || {},
       nombre: p.nombre_completo,
       rut: p.rut,
       fono: p.telefono || '',
@@ -137,6 +166,15 @@ export default function PanelPacientes() {
     if (pacienteActivo) {
       setEditandoDatosPaciente(false);
       setEvolucionEditandoId(null);
+      setEditandoPlanTerapia(false);
+      const planActual = pacienteActivo.planTerapia || {};
+      setPlanTerapiaForm({
+        estado: planActual.estado || 'En curso',
+        objetivo: planActual.objetivo || '',
+        totalSesiones: planActual.totalSesiones || 8,
+        frecuencia: planActual.frecuencia || '1 vez por semana',
+        proximaRecomendacion: planActual.proximaRecomendacion || ''
+      });
       setDatosPacienteForm({
         nacimiento: pacienteActivo.nacimiento !== 'No registrado' ? pacienteActivo.nacimiento : '',
         genero: pacienteActivo.genero || 'No especificado',
@@ -295,6 +333,52 @@ export default function PanelPacientes() {
     }
   };
 
+  const handleGuardarPlanTerapia = async () => {
+    if (!pacienteActivo) return;
+    setGuardandoPlanTerapia(true);
+    try {
+      const idFonoaudiologo = obtenerIdFonoaudiologo();
+      const respuesta = await fetch(`http://localhost:3000/api/pacientes/${pacienteActivo.id}/terapia`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          estado: planTerapiaForm.estado,
+          objetivo: planTerapiaForm.objetivo,
+          totalSesiones: Number(planTerapiaForm.totalSesiones) || 8,
+          frecuencia: planTerapiaForm.frecuencia,
+          proximaRecomendacion: planTerapiaForm.proximaRecomendacion,
+          id_fonoaudiologo: idFonoaudiologo,
+          id_servicio: pacienteActivo.idUltimoServicio || null
+        })
+      });
+
+      if (respuesta.ok) {
+        const data = await respuesta.json();
+        const actualizado = { ...pacienteActivo, planTerapia: data.planTerapia };
+        setPacienteActivo(actualizado);
+        setListaPacientes(prev => prev.map(p => (p.id === pacienteActivo.id ? actualizado : p)));
+        setEditandoPlanTerapia(false);
+      } else {
+        await mostrarAlerta('No se pudo guardar el plan terapéutico.');
+      }
+    } catch (error) {
+      console.error('Error guardando plan terapéutico:', error);
+      await mostrarAlerta('Error de conexión al guardar el plan terapéutico.');
+    } finally {
+      setGuardandoPlanTerapia(false);
+    }
+  };
+
+  const estiloBadgeTerapia = (estado) => {
+    const mapa = {
+      'En curso': { bg: '#dbeafe', text: '#1e40af', border: '#bfdbfe' },
+      'En evaluación': { bg: '#fef3c7', text: '#92400e', border: '#fde68a' },
+      'Pausado': { bg: '#f1f5f9', text: '#475569', border: '#cbd5e1' },
+      'Alta clínica': { bg: '#dcfce7', text: '#166534', border: '#bbf7d0' }
+    };
+    return mapa[estado] || { bg: '#f1f5f9', text: '#475569', border: '#e2e8f0' };
+  };
+
   // Guardar el nuevo registro en MySQL y enviar el correo + WhatsApp
   const handleGuardarRegistro = async () => {
     if (!observaciones.trim()) {
@@ -328,9 +412,15 @@ export default function PanelPacientes() {
           setPacienteActivo(prev => ({ ...prev, idUltimaCita: resultado.id_cita }));
         }
         if (resultado.whatsappEnviado) {
-          await mostrarAlerta("Registro guardado con éxito. Se han enviado las observaciones al WhatsApp y correo del paciente.");
+          await mostrarAlerta(
+            "Registro guardado con éxito. Se han enviado las observaciones al WhatsApp y correo del paciente.",
+            { variante: 'success', titulo: 'Ficha guardada con éxito' }
+          );
         } else {
-          await mostrarAlerta("Registro guardado con éxito. Se ha enviado una copia al correo del paciente (verifica que el cliente de WhatsApp esté conectado y el paciente tenga teléfono registrado).");
+          await mostrarAlerta(
+            "Registro guardado con éxito. Se ha enviado una copia al correo del paciente (verifica que el cliente de WhatsApp esté conectado y el paciente tenga teléfono registrado).",
+            { variante: 'success', titulo: 'Ficha guardada con éxito' }
+          );
         }
         setObservaciones('');
         setTareas('');
@@ -451,12 +541,17 @@ export default function PanelPacientes() {
                 <th style={thStyle}>Nombre</th>
                 <th style={thStyle}>RUT</th>
                 <th style={thStyle}>Última Sesión</th>
+                <th style={thStyle}>Seguimiento</th>
                 <th style={thStyle}>Estado de Pago</th>
                 <th style={thStyle}>Acción</th>
               </tr>
             </thead>
             <tbody>
-              {listaPacientes.map(p => (
+              {listaPacientes.map(p => {
+                const plan = p.planTerapia;
+                const estPlan = plan ? estiloBadgeTerapia(plan.estado) : null;
+                const sinProxima = plan && (plan.estado === 'En curso' || plan.estado === 'En evaluación') && !p.tieneProximaCita;
+                return (
                 <tr key={p.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                   <td style={{ ...tdStyle, fontWeight: '600', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '12px' }}>
                     <div style={{ width: '32px', height: '32px', backgroundColor: '#e2e8f0', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '14px' }}> <UserRound size={18} color="#475569" /> </div>
@@ -464,6 +559,40 @@ export default function PanelPacientes() {
                   </td>
                   <td style={tdStyle}>{p.rut}</td>
                   <td style={tdStyle}>{p.ultimaSesion}</td>
+                  <td style={tdStyle}>
+                    {plan ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                        <span style={{
+                          backgroundColor: estPlan.bg,
+                          color: estPlan.text,
+                          border: `1px solid ${estPlan.border}`,
+                          padding: '3px 9px',
+                          borderRadius: '999px',
+                          fontSize: '11.5px',
+                          fontWeight: '700'
+                        }}>
+                          {plan.estado} ({p.sesionesCompletadas}/{plan.totalSesiones})
+                        </span>
+                        {sinProxima && (
+                          <span style={{ fontSize: '11px', color: '#b45309', fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                            <AlertTriangle size={12} /> Sin próxima hora
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span style={{
+                        backgroundColor: '#f1f5f9',
+                        color: '#64748b',
+                        border: '1px solid #e2e8f0',
+                        padding: '3px 9px',
+                        borderRadius: '999px',
+                        fontSize: '11.5px',
+                        fontWeight: '600'
+                      }}>
+                        Atención puntual
+                      </span>
+                    )}
+                  </td>
                   <td style={tdStyle}>
                     <span style={{
                       backgroundColor: p.estadoPago === 'Al día' ? '#dcfce7' : '#fef08a',
@@ -482,7 +611,8 @@ export default function PanelPacientes() {
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
           </div>
@@ -655,6 +785,188 @@ export default function PanelPacientes() {
             </div>
 
             <div className="ficha-main-content">
+              {/* BLOQUE DE SEGUIMIENTO Y PLAN TERAPÉUTICO */}
+              {(() => {
+                const plan = pacienteActivo.planTerapia;
+                const sesionesHechas = Math.max(pacienteActivo.sesionesCompletadas || 0, historialFichas.length);
+                const metaSesiones = plan?.totalSesiones || 8;
+                const porcentajeAvance = Math.min(100, Math.round((sesionesHechas / metaSesiones) * 100));
+                const estPlan = plan ? estiloBadgeTerapia(plan.estado) : null;
+                const faltaProximaHora =
+                  plan &&
+                  (plan.estado === 'En curso' || plan.estado === 'En evaluación') &&
+                  !pacienteActivo.tieneProximaCita;
+
+                return (
+                  <div style={{
+                    backgroundColor: '#f8fafc',
+                    border: '1px solid #dbeafe',
+                    borderRadius: '14px',
+                    padding: '18px 20px',
+                    marginBottom: '28px'
+                  }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <Activity size={18} color="#1e40af" />
+                        <h3 style={{ margin: 0, fontSize: '16px', color: '#1a365d', fontWeight: '800' }}>
+                          Seguimiento y Plan Terapéutico
+                        </h3>
+                        {plan && (
+                          <span style={{
+                            backgroundColor: estPlan.bg,
+                            color: estPlan.text,
+                            border: `1px solid ${estPlan.border}`,
+                            padding: '3px 10px',
+                            borderRadius: '999px',
+                            fontSize: '11.5px',
+                            fontWeight: '700'
+                          }}>
+                            {plan.estado}
+                          </span>
+                        )}
+                      </div>
+
+                      {!editandoPlanTerapia && (
+                        <button
+                          type="button"
+                          onClick={() => setEditandoPlanTerapia(true)}
+                          style={{ backgroundColor: '#ffffff', color: '#1a365d', border: '1px solid #cbd5e1', padding: '6px 12px', borderRadius: '8px', fontSize: '12px', fontWeight: '700', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                        >
+                          <Pencil size={13} /> {plan ? 'Editar plan' : 'Activar plan terapéutico'}
+                        </button>
+                      )}
+                    </div>
+
+                    {!editandoPlanTerapia ? (
+                      plan ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                          <div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12.5px', color: '#475569', fontWeight: '600', marginBottom: '6px' }}>
+                              <span>Progreso de sesiones: <strong style={{ color: '#0f172a' }}>{sesionesHechas} de {metaSesiones}</strong></span>
+                              <span style={{ color: '#1e40af', fontWeight: '700' }}>{porcentajeAvance}%</span>
+                            </div>
+                            <div style={{ width: '100%', height: '8px', backgroundColor: '#e2e8f0', borderRadius: '999px', overflow: 'hidden' }}>
+                              <div style={{ width: `${porcentajeAvance}%`, height: '100%', backgroundColor: plan.estado === 'Alta clínica' ? '#16a34a' : '#2563eb', borderRadius: '999px', transition: 'width 0.3s ease' }} />
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px', fontSize: '13px' }}>
+                            <div style={{ backgroundColor: '#ffffff', padding: '10px 12px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                              <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', marginBottom: '3px' }}>Objetivo terapéutico</div>
+                              <div style={{ color: '#0f172a', fontWeight: '600' }}>{plan.objetivo || 'No definido aún'}</div>
+                            </div>
+                            <div style={{ backgroundColor: '#ffffff', padding: '10px 12px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                              <div style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', marginBottom: '3px' }}>Frecuencia sugerida</div>
+                              <div style={{ color: '#0f172a', fontWeight: '600' }}>{plan.frecuencia || '1 vez por semana'}</div>
+                            </div>
+                          </div>
+
+                          {plan.proximaRecomendacion && (
+                            <div style={{ backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '8px', padding: '10px 12px', fontSize: '13px', color: '#1e3a8a' }}>
+                              <strong>Indicaciones para continuidad:</strong> {plan.proximaRecomendacion}
+                            </div>
+                          )}
+
+                          {faltaProximaHora && (
+                            <div style={{ backgroundColor: '#fffbeb', border: '1px solid #fde68a', borderRadius: '8px', padding: '9px 12px', fontSize: '12.5px', color: '#92400e', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <AlertTriangle size={15} color="#d97706" />
+                              Este paciente tiene terapia activa pero aún no tiene una próxima hora agendada.
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <p style={{ margin: 0, fontSize: '13.5px', color: '#64748b' }}>
+                          Modalidad actual: <strong style={{ color: '#334155' }}>Atención puntual</strong> (consulta única sin seguimiento continuo). Si este paciente requiere terapia periódica, haz clic en <strong>Activar plan terapéutico</strong> para que aparezca en su pestaña <em>Mi Seguimiento</em>.
+                        </p>
+                      )
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
+                          <div>
+                            <label style={sidebarLabelStyle}>Estado del tratamiento</label>
+                            <select
+                              value={planTerapiaForm.estado}
+                              onChange={e => setPlanTerapiaForm({ ...planTerapiaForm, estado: e.target.value })}
+                              style={sidebarInputStyle}
+                            >
+                              <option value="En evaluación">En evaluación</option>
+                              <option value="En curso">En curso</option>
+                              <option value="Pausado">Pausado</option>
+                              <option value="Alta clínica">Alta clínica</option>
+                              <option value="Atención puntual">Atención puntual (sin seguimiento)</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label style={sidebarLabelStyle}>Meta de sesiones</label>
+                            <input
+                              type="number"
+                              min="1"
+                              max="100"
+                              value={planTerapiaForm.totalSesiones}
+                              onChange={e => setPlanTerapiaForm({ ...planTerapiaForm, totalSesiones: e.target.value })}
+                              style={sidebarInputStyle}
+                            />
+                          </div>
+                          <div>
+                            <label style={sidebarLabelStyle}>Frecuencia recomendada</label>
+                            <select
+                              value={planTerapiaForm.frecuencia}
+                              onChange={e => setPlanTerapiaForm({ ...planTerapiaForm, frecuencia: e.target.value })}
+                              style={sidebarInputStyle}
+                            >
+                              <option value="2 veces por semana">2 veces por semana</option>
+                              <option value="1 vez por semana">1 vez por semana</option>
+                              <option value="Cada 15 días">Cada 15 días</option>
+                              <option value="1 vez al mes">1 vez al mes</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label style={sidebarLabelStyle}>Objetivo terapéutico actual</label>
+                          <input
+                            type="text"
+                            placeholder="Ej: Automatización del fonema /r/ en palabras y frases cortas"
+                            value={planTerapiaForm.objetivo}
+                            onChange={e => setPlanTerapiaForm({ ...planTerapiaForm, objetivo: e.target.value })}
+                            style={sidebarInputStyle}
+                          />
+                        </div>
+
+                        <div>
+                          <label style={sidebarLabelStyle}>Recomendación para próxima sesión (opcional)</label>
+                          <input
+                            type="text"
+                            placeholder="Ej: Agendar control en 7 días y traer cuaderno de ejercicios"
+                            value={planTerapiaForm.proximaRecomendacion}
+                            onChange={e => setPlanTerapiaForm({ ...planTerapiaForm, proximaRecomendacion: e.target.value })}
+                            style={sidebarInputStyle}
+                          />
+                        </div>
+
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                          <button
+                            type="button"
+                            onClick={() => setEditandoPlanTerapia(false)}
+                            style={{ backgroundColor: '#e2e8f0', color: '#334155', border: 'none', padding: '8px 14px', borderRadius: '8px', fontWeight: '600', fontSize: '13px', cursor: 'pointer' }}
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={guardandoPlanTerapia}
+                            onClick={handleGuardarPlanTerapia}
+                            style={{ backgroundColor: '#1a365d', color: '#ffffff', border: 'none', padding: '8px 16px', borderRadius: '8px', fontWeight: '600', fontSize: '13px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                          >
+                            <Check size={14} /> {guardandoPlanTerapia ? 'Guardando...' : 'Guardar plan'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               <h3 style={{ margin: '0 0 20px 0', color: '#1a365d', display: 'flex', alignItems: 'center', gap: '8px' }}>
                  Sesiones Previas
               </h3>
@@ -718,7 +1030,14 @@ export default function PanelPacientes() {
                               </div>
                               {evo.actividades_hogar && (
                                 <div style={{ fontSize: '14px', color: '#475569', borderTop: '1px dashed #cbd5e1', paddingTop: '10px', whiteSpace: 'pre-line' }}>
-                                  <strong style={{ color: '#1a365d' }}>Tareas asignadas:</strong> <br />
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '4px' }}>
+                                    <strong style={{ color: '#1a365d' }}>Tareas asignadas:</strong>
+                                    {pacienteActivo.tareasCompletadas?.[String(evo.id_fichas)]?.completada && (
+                                      <span style={{ backgroundColor: '#dcfce7', color: '#166534', border: '1px solid #bbf7d0', padding: '2px 9px', borderRadius: '999px', fontSize: '11.5px', fontWeight: '700', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                        <CheckCircle2 size={12} /> Realizada por el paciente
+                                      </span>
+                                    )}
+                                  </div>
                                   {evo.actividades_hogar}
                                 </div>
                               )}
